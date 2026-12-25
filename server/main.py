@@ -234,3 +234,8 @@ app.include_router(custom_iocs_router)
 app.include_router(incidents_router)
 app.include_router(stix_router)
 app.include_router(dlp_router)
+
+from server.ingest.search import router as search_router
+from server.rtr.approvals import router as approvals_router
+app.include_router(search_router)
+app.include_router(approvals_router)
