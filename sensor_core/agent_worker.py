@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import platform
@@ -8,20 +9,38 @@ import subprocess
 import time
 import urllib.request
 from pathlib import Path
+from sensor_core.identity_collector import collect_running_containers, collect_ssh_events
 
 HOST_ID = socket.gethostname()
 BASE_URL = os.getenv("CENTINELA_BASE_URL", "https://centinela-server:8443")
 SERVER_IP = os.getenv("CENTINELA_SERVER_IP", "127.0.0.1")
 SPOOL_DIR = Path(os.getenv("CENTINELA_SPOOL_DIR", "/var/lib/centinela/spool"))
+API_USER = os.getenv("CENTINELA_USER", "admin")
+API_PASS = os.getenv("CENTINELA_PASS", "")
 SAFE_BINS = {"ps", "ss", "ls", "cat", "sha256sum", "uname", "id", "kill", "quarantine"}
+TELEMETRY_INTERVAL_SEC = 60.0
+_LAST_SYNC = 0.0
 
 ctx = ssl.create_default_context(cafile="pki/ca.crt")
 ctx.load_cert_chain(certfile="pki/agent-01.crt", keyfile="pki/agent-01.key")
 
+def _auth_headers(has_body: bool) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    if has_body:
+        headers["Content-Type"] = "application/json"
+    if API_PASS:
+        raw = f"{API_USER}:{API_PASS}".encode("utf-8")
+        headers["Authorization"] = f"Basic {base64.b64encode(raw).decode('ascii')}"
+    return headers
+
 def _req(path: str, payload: dict | None = None) -> dict:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {"Content-Type": "application/json"} if payload is not None else {}
-    req = urllib.request.Request(f"{BASE_URL}{path}", data=data, headers=headers, method="POST" if data else "GET")
+    req = urllib.request.Request(
+        f"{BASE_URL}{path}",
+        data=data,
+        headers=_auth_headers(data is not None),
+        method="POST" if data is not None else "GET",
+    )
     with urllib.request.urlopen(req, context=ctx, timeout=4) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
@@ -40,13 +59,27 @@ def run_safe(cmdline: str) -> tuple[str, str]:
     except Exception as exc:
         return "ERROR", str(exc)
 
+def sync_identity_and_containers() -> dict:
+    ssh_events = collect_ssh_events(since="1 min ago")
+    for ev in ssh_events:
+        _req("/api/identity/auth", {"host_id": HOST_ID, **ev})
+    containers = collect_running_containers()
+    if containers:
+        _req("/api/identity/containers", {"host_id": HOST_ID, "containers": containers})
+    return {"ssh": len(ssh_events), "containers": len(containers)}
+
 def loop_once() -> None:
+    global _LAST_SYNC
     spool_count = len(list(SPOOL_DIR.glob("batch_*.json"))) if SPOOL_DIR.exists() else 0
     _req(f"/api/rtr/health/{HOST_ID}", {
         "kernel": platform.release(),
         "spool_files": spool_count,
         "ringbuf_drops": 0,
     })
+    now = time.monotonic()
+    if (now - _LAST_SYNC) >= TELEMETRY_INTERVAL_SEC:
+        sync_identity_and_containers()
+        _LAST_SYNC = now
     polled = _req(f"/api/rtr/poll/{HOST_ID}")
     for item in polled.get("commands", []):
         status, output = run_safe(item["command"])
