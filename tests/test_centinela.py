@@ -140,3 +140,39 @@ def test_rtr_poll_and_result_cycle(tmp_path, monkeypatch):
             (queued["audit_id"],),
         ).fetchone()
     assert row == ("DONE", "uid=0(root)")
+
+def test_identity_ssh_bruteforce_and_containers(tmp_path, monkeypatch):
+    from sensor_core.identity_collector import parse_ssh_lines
+    from server.modules import identity_cloud as ic
+
+    test_db = str(tmp_path / "identity_test.db")
+    monkeypatch.setattr(ic, "DB", test_db)
+    ic._FAILED_LOGINS.clear()
+    ic.init_identity_cloud()
+
+    sample = [
+        "Failed password for invalid user root from 203.0.113.50 port 51234 ssh2",
+        "Accepted publickey for jose from 198.51.100.8 port 51240 ssh2",
+    ]
+    parsed = parse_ssh_lines(sample)
+    assert parsed == [
+        {"user": "root", "src_ip": "203.0.113.50", "outcome": "failed"},
+        {"user": "jose", "src_ip": "198.51.100.8", "outcome": "accepted"},
+    ]
+
+    last_res = {}
+    for _ in range(5):
+        last_res = ic.ingest_auth(
+            ic.AuthEvent(host_id="host-01", user="root", src_ip="203.0.113.50", outcome="failed"),
+            _admin="soc-admin",
+        )
+    assert "T1110.001" in last_res["alert"]
+
+    saved = ic.sync_containers(
+        ic.ContainerBatch(
+            host_id="host-01",
+            containers=[{"id": "abc123def456", "name": "api", "image": "python:3.12", "cgroup_id": "docker-abc.scope"}],
+        ),
+        _admin="soc-admin",
+    )
+    assert saved == {"ok": True, "saved": 1}

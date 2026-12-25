@@ -209,3 +209,6 @@ app.include_router(spotlight_router)
 @app.get("/graph", response_class=HTMLResponse)
 def graph_view(req: Request, user: str = Depends(check_web)):
     return templates.TemplateResponse(request=req, name="graph.html")
+
+from server.modules.identity_cloud import router as identity_router
+app.include_router(identity_router)
