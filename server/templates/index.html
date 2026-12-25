@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8"><title>Centinela EDR v4.0</title>
+<style>
+body{font-family:sans-serif;background:#0d1117;color:#c9d1d9;margin:0;padding:20px}
+h1{color:#ff4d4d;border-bottom:1px solid #30363d;padding-bottom:10px}
+.nav{display:flex;gap:10px;margin-bottom:20px}
+.nav button{background:#21262d;color:#c9d1d9;border:1px solid #30363d;padding:8px 16px;cursor:pointer;font-weight:bold;border-radius:4px}
+.nav button.active{background:#da3633;color:#fff}
+.sec{display:none}.sec.active{display:block}
+.stats{display:flex;gap:15px;margin-bottom:20px}
+.card{background:#161b22;border:1px solid #30363d;padding:15px;border-radius:6px;flex:1}
+.card p{font-size:24px;font-weight:bold;color:#58a6ff;margin:5px 0 0}
+table{width:100%;border-collapse:collapse;background:#161b22;margin-bottom:20px}
+th,td{padding:10px;text-align:left;border-bottom:1px solid #30363d;font-size:13px}
+th{background:#21262d}
+.tree{background:#010409;border-left:3px solid #ff4d4d;padding:6px;font-family:monospace;font-size:12px}
+.b-red{background:#da3633;color:#fff;padding:2px 6px;border-radius:4px;font-size:11px}
+.b-grn{background:#238636;color:#fff;padding:2px 6px;border-radius:4px;font-size:11px}
+.b-ylw{background:#d29922;color:#000;padding:2px 6px;border-radius:4px;font-size:11px}
+button.act{background:#da3633;color:#fff;border:none;padding:5px 8px;border-radius:4px;cursor:pointer;margin:2px}
+input,select{background:#0d1117;color:#c9d1d9;border:1px solid #30363d;padding:7px;margin-right:5px}
+.term{background:#010409;border:1px solid #30363d;padding:15px;font-family:monospace;height:300px;overflow-y:auto;color:#3fb950;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<h1>CENTINELA EDR v4.0 | Arquitectura Tipo Falcon</h1>
+<div class="nav">
+  <button id="b1" class="active" onclick="tab('s1','b1')">Alertas y Árbol</button>
+  <button id="b2" onclick="tab('s2','b2')">Terminal Remota (RTR)</button>
+  <button id="b3" onclick="tab('s3','b3')">Reglas IOA y Hashes</button>
+</div>
+<div id="s1" class="sec active">
+  <div class="stats">
+    <div class="card"><h3>Sensores</h3><p id="nh" style="color:#3fb950">0</p></div>
+    <div class="card"><h3>Eventos</h3><p id="ne">0</p></div>
+    <div class="card"><h3>Alertas</h3><p id="na" style="color:#ff4d4d">0</p></div>
+  </div>
+  <h3>Endpoints Activos</h3>
+  <table><thead><tr><th>Host</th><th>IP</th><th>Última Señal</th><th>Estado</th><th>Contención</th></tr></thead><tbody id="th"></tbody></table>
+  <h3>Detecciones y Árbol de Procesos</h3>
+  <table><thead><tr><th>Hora</th><th>Host</th><th>Alerta</th><th>Árbol (Padre -> Hijo) y SHA256</th><th>Acciones</th></tr></thead><tbody id="ta"></tbody></table>
+</div>
+<div id="s2" class="sec">
+  <h3>Real-Time Response (Consola Forense en Vivo)</h3>
+  <select id="rh"></select>
+  <input id="rc" placeholder="Ej: ps aux, ls -la /tmp" style="width:350px" onkeypress="if(event.key==='Enter')runRTR()">
+  <button class="act" style="background:#1f6feb" onclick="runRTR()">Ejecutar</button><br><br>
+  <div id="rt" class="term">Esperando comandos...</div>
+</div>
+<div id="s3" class="sec">
+  <h3>Reglas Dinámicas y Prevención (Auto-Kill)</h3>
+  <select id="rt_type"><option value="proc_name">Proceso</option><option value="cmdline">Comando</option><option value="sha256">Hash SHA256</option></select>
+  <input id="rt_pat" placeholder="Patrón o Hash..." style="width:250px">
+  <input id="rt_desc" placeholder="Descripción..." style="width:200px">
+  <label><input type="checkbox" id="rt_kill" checked> Auto-Kill</label>
+  <button class="act" style="background:#238636" onclick="addRule()">Crear Regla</button><br><br>
+  <table><thead><tr><th>Tipo</th><th>Patrón</th><th>Descripción</th><th>Modo</th><th>Acción</th></tr></thead><tbody id="tr"></tbody></table>
+</div>
+<script>
+const TK="token-lab-cambia-esto";
+function tab(s,b){document.querySelectorAll('.sec,.nav button').forEach(e=>e.classList.remove('active'));document.getElementById(s).classList.add('active');document.getElementById(b).classList.add('active');if(s==='s3')loadRules();if(s==='s2')loadRTR();}
+async function load(){
+  const h=await(await fetch('/health')).json();
+  document.getElementById('ne').innerText=h.events_count;
+  const ks=Object.keys(h.hosts||{});
+  document.getElementById('nh').innerText=ks.length;
+  const sel=document.getElementById('rh'),cur=sel.value;
+  sel.innerHTML=ks.map(k=>`<option value="${k}">${k}</option>`).join('');
+  if(cur&&ks.includes(cur))sel.value=cur;
+  document.getElementById('th').innerHTML=ks.map(k=>{
+    const i=h.hosts[k],iso=i.isolated;
+    return `<tr><td><b>${k}</b></td><td>${i.ip}</td><td>${i.last_seen.split('T')[1].split('.')[0]}</td><td>${iso?'<span class="b-ylw">AISLADO</span>':'<span class="b-grn">ONLINE</span>'}</td><td><button class="act" style="background:${iso?'#238636':'#d29922;color:#000'}" onclick="cmd('${k}','${iso?'unisolate':'isolate'}','')">${iso?'Restaurar':'Aislar'}</button></td></tr>`;
+  }).join('');
+  const al=await(await fetch('/alerts')).json();
+  document.getElementById('na').innerText=al.length;
+  document.getElementById('ta').innerHTML=al.map(a=>{
+    let b='';
+    if(a.data.pid)b+=`<button class="act" onclick="cmd('${a.host_id}','kill','${a.data.pid}')">Matar PID ${a.data.pid}</button>`;
+    if(a.data.sha256&&a.data.sha256!=='N/A')b+=`<button class="act" style="background:#d29922;color:#000" onclick="bHash('${a.data.sha256}','${a.data.name}')">Bloquear Hash</button>`;
+    if(a.data.remote_ip)b+=`<button class="act" style="background:#d29922;color:#000" onclick="cmd('${a.host_id}','block_ip','${a.data.remote_ip}')">Bloquear IP</button>`;
+    const tree=a.event_type==='process'?`<div class="tree">Padre: <b>${a.data.parent_name}</b> (${a.data.ppid})<br>└── Hijo: <b style="color:#ff4d4d">${a.data.name}</b> (${a.data.pid}) -> ${a.data.cmdline}<br>SHA256: ${a.data.sha256}</div>`:JSON.stringify(a.data);
+    return `<tr><td>${a.timestamp.split('T')[1].split('.')[0]}</td><td><b>${a.host_id}</b></td><td><span class="b-red">${a.alert_msg}</span></td><td>${tree}</td><td>${b}</td></tr>`;
+  }).join('');
+}
+async function cmd(h,a,t){await fetch('/commands',{method:'POST',headers:{'Authorization':`Bearer ${TK}`,'Content-Type':'application/json'},body:JSON.stringify({host_id:h,action:a,target:String(t)})});alert('Orden enviada: '+a);}
+async function bHash(s,n){await fetch('/rules',{method:'POST',headers:{'Authorization':`Bearer ${TK}`,'Content-Type':'application/json'},body:JSON.stringify({rule_type:'sha256',pattern:s,description:'Hash bloqueado: '+n,auto_kill:true})});alert('Hash añadido a Auto-Kill');}
+async function runRTR(){const h=document.getElementById('rh').value,c=document.getElementById('rc').value;if(!h||!c)return;document.getElementById('rc').value='';await fetch('/commands',{method:'POST',headers:{'Authorization':`Bearer ${TK}`,'Content-Type':'application/json'},body:JSON.stringify({host_id:h,action:'rtr',target:c})});setTimeout(loadRTR,1200);}
+async function loadRTR(){const h=document.getElementById('rh').value;if(!h)return;const l=await(await fetch('/rtr/'+h)).json();document.getElementById('rt').innerHTML=l.map(x=>`<b style="color:#58a6ff">[${x.timestamp.split('T')[1].split('.')[0]}] root@${h}# ${x.command}</b>\n${x.output}\n---`).join('\n');}
+async function loadRules(){const r=await(await fetch('/rules')).json();document.getElementById('tr').innerHTML=r.map(x=>`<tr><td>${x.rule_type}</td><td><code>${x.pattern}</code></td><td>${x.description}</td><td>${x.auto_kill?'AUTO-KILL':'ALERTA'}</td><td><button class="act" onclick="delRule(${x.id})">X</button></td></tr>`).join('');}
+async function addRule(){await fetch('/rules',{method:'POST',headers:{'Authorization':`Bearer ${TK}`,'Content-Type':'application/json'},body:JSON.stringify({rule_type:document.getElementById('rt_type').value,pattern:document.getElementById('rt_pat').value,description:document.getElementById('rt_desc').value,auto_kill:document.getElementById('rt_kill').checked})});loadRules();}
+async function delRule(id){await fetch('/rules/'+id,{method:'DELETE',headers:{'Authorization':`Bearer ${TK}`}});loadRules();}
+setInterval(()=>{load();if(document.getElementById('s2').classList.contains('active'))loadRTR();},2000);load();
+</script>
+</body>
+</html>
