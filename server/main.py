@@ -239,3 +239,12 @@ from server.ingest.search import router as search_router
 from server.rtr.approvals import router as approvals_router
 app.include_router(search_router)
 app.include_router(approvals_router)
+
+from server.modules.policies import router as policies_router
+from server.modules.fim import router as fim_router
+from server.correlator.scheduled_hunts import router as hunts_router
+from server.modules.reporting import router as reporting_router
+app.include_router(policies_router)
+app.include_router(fim_router)
+app.include_router(hunts_router)
+app.include_router(reporting_router)
