@@ -1,0 +1,104 @@
+import os
+import sqlite3
+from unittest.mock import MagicMock, patch
+import pytest
+from fastapi import HTTPException
+
+from server.correlator.engine import IOACorrelator
+from server.ingest import intel
+from server.rtr import router as rtr_router
+
+
+def test_ioa_lsm_sync_block_and_ptrace():
+    corr = IOACorrelator()
+    lsm_hits = corr.evaluate("host-01", {
+        "pid": 1200,
+        "ppid": 1,
+        "kind": 3,
+        "comm": "loader",
+        "path": "/dev/shm/loader",
+        "process_guid": "guid-lsm",
+    })
+    assert any(h["rule"] == "LSM_SYNC_BLOCK" and h["severity"] == "CRITICAL" for h in lsm_hits)
+
+    ptrace_hits = corr.evaluate("host-01", {
+        "pid": 1201,
+        "ppid": 1,
+        "kind": 4,
+        "comm": "injector",
+        "dst_ip": 555,
+        "process_guid": "guid-ptrace",
+    })
+    assert any(h["rule"] == "PTRACE_PROCESS_INJECTION" for h in ptrace_hits)
+
+
+def test_ioa_webshell_to_network_chain():
+    corr = IOACorrelator()
+    assert corr.evaluate("host-01", {
+        "pid": 2001,
+        "ppid": 500,
+        "kind": 1,
+        "comm": "nginx",
+        "path": "/bin/bash",
+        "process_guid": "guid-web",
+    }) == []
+
+    hits = corr.evaluate("host-01", {
+        "pid": 2002,
+        "ppid": 500,
+        "kind": 2,
+        "comm": "bash",
+        "dst_ip": "198.51.100.10",
+        "dst_port": 4444,
+        "process_guid": "guid-web",
+    })
+    assert any(h["rule"] == "WEBSHELL_SHELL_TO_NETWORK" and h["technique"] == "T1505.003" for h in hits)
+
+
+def test_rtr_allowlist_and_audit(tmp_path, monkeypatch):
+    test_db = str(tmp_path / "rtr_test.db")
+    monkeypatch.setattr(rtr_router, "DB", test_db)
+    rtr_router.init_rtr_audit()
+
+    ok = rtr_router.dispatch_rtr(rtr_router.RTRCommand(
+        operator="soc-analyst",
+        host_id="host-01",
+        command="ps aux",
+    ))
+    assert ok["ok"] is True
+    assert ok["bin"] == "ps"
+
+    with pytest.raises(HTTPException) as exc:
+        rtr_router.dispatch_rtr(rtr_router.RTRCommand(
+            operator="soc-analyst",
+            host_id="host-01",
+            command="rm -rf /",
+        ))
+    assert exc.value.status_code == 403
+
+    with sqlite3.connect(test_db) as c:
+        statuses = [r[0] for r in c.execute("SELECT status FROM rtr_audit ORDER BY id ASC").fetchall()]
+    assert statuses == ["QUEUED", "BLOCKED"]
+
+
+def test_intel_vt_v3_url_and_cache(tmp_path, monkeypatch):
+    test_db = str(tmp_path / "intel_test.db")
+    monkeypatch.setattr(intel, "DB", test_db)
+    monkeypatch.setattr(intel, "VT_API_KEY", "dummy-key")
+    intel.init_intel()
+
+    fake_hash = "a" * 64
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {"data": {"attributes": {"last_analysis_stats": {"malicious": 7}}}}
+
+    with patch("server.ingest.intel.requests.get", return_value=mock_resp) as mock_get:
+        assert intel.check_hash_reputation(fake_hash) == 7
+        assert intel.check_hash_reputation(fake_hash) == 7
+        assert mock_get.call_count == 1
+        called_url = mock_get.call_args[0][0]
+        assert called_url == f"https://www.virustotal.com/api/v3/files/{fake_hash}"
+
+
+def test_yara_rules_file_present():
+    assert os.path.exists("rules/centinela.yar")

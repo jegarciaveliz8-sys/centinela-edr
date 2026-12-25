@@ -1,0 +1,55 @@
+name: Centinela CI (Sensor eBPF + Backend + Content)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest httpx
+      - name: Verificar import de server.main y ejecutar pytest
+        run: |
+          python -c "import server.main; print('Rutas activas:', len(server.main.app.routes))"
+          PYTHONPATH=. pytest -v
+
+  ebpf-core-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar toolchain eBPF CO-RE
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libbpf-dev libelf-dev zlib1g-dev linux-tools-common linux-tools-generic
+      - name: Compilar objeto BPF CO-RE, esqueleto y cargador
+        run: |
+          BPFTOOL=$(command -v bpftool || find /usr/lib/linux-tools -name bpftool | head -n 1)
+          "$BPFTOOL" btf dump file /sys/kernel/btf/vmlinux format c > sensor_core/bpf/vmlinux.h
+          clang -O2 -g -target bpf -D__TARGET_ARCH_x86 \
+            -I sensor_core/bpf -c sensor_core/bpf/centinela.bpf.c \
+            -o sensor_core/bpf/centinela.bpf.o
+          "$BPFTOOL" gen skeleton sensor_core/bpf/centinela.bpf.o > sensor_core/src/centinela.skel.h
+          clang -O2 -g sensor_core/src/main.c -I sensor_core/src -lbpf -lelf -lz -o sensor_core/centinela-sensor
+
+  content-and-hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validar JSON, scripts y ausencia de llaves privadas
+        run: |
+          python3 -m json.tool sensor_core/schema_multiplatform.json > /dev/null
+          bash -n deploy/quarantine.sh
+          if git ls-files | grep -E '(^pki/|\.(key|pem|csr|srl|db|sqlite3|env)$)'; then
+            echo "ERROR: Hay secretos, PKI o bases locales rastreadas en Git"
+            exit 1
+          fi

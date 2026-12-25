@@ -1,0 +1,11 @@
+{
+  "sensor_update_policy": {
+    "signature_required": "ed25519",
+    "rings": [
+      {"name": "ring-0-lab", "percent": 5, "soak_hours": 24},
+      {"name": "ring-1-pilot", "percent": 20, "soak_hours": 48},
+      {"name": "ring-2-prod", "percent": 100, "soak_hours": 0}
+    ],
+    "auto_rollback_on": ["crash_loop", "ringbuf_drop_rate_gt_1pct", "mtls_handshake_failure"]
+  }
+}
