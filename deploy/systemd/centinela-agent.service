@@ -1,15 +1,15 @@
 [Unit]
-Description=Centinela EDR Sensor eBPF CO-RE + Forwarder mTLS
+Description=Centinela EDR Sensor eBPF CO-RE + Forwarder HTTPS
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=/home/jose/centinela_edr
-Environment=CENTINELA_INGEST_URL=https://centinela-server:8443/api/ingest
-ExecStart=/bin/bash -c '/home/jose/centinela_edr/sensor_core/centinela-sensor | /home/jose/centinela_edr/.venv/bin/python /home/jose/centinela_edr/sensor_core/forwarder.py'
+EnvironmentFile=/etc/centinela/agent.env
+ExecStart=/bin/bash -eo pipefail -c '/home/jose/centinela_edr/sensor_core/centinela-sensor | /home/jose/centinela_edr/.venv/bin/python /home/jose/centinela_edr/sensor_core/forwarder.py'
 Restart=always
-RestartSec=2
+RestartSec=3
 CPUQuota=10%
 MemoryMax=256M
 

@@ -1,0 +1,18 @@
+[Unit]
+Description=Centinela EDR Worker (Health, SSH, Contenedores, Politicas y RTR)
+After=network-online.target centinela-agent.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/jose/centinela_edr
+EnvironmentFile=/etc/centinela/agent.env
+Environment=PYTHONPATH=/home/jose/centinela_edr
+ExecStart=/home/jose/centinela_edr/.venv/bin/python /home/jose/centinela_edr/sensor_core/agent_worker.py
+Restart=always
+RestartSec=5
+CPUQuota=5%
+MemoryMax=192M
+
+[Install]
+WantedBy=multi-user.target
