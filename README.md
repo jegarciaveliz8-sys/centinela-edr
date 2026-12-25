@@ -1,19 +1,12 @@
-# Centinela EDR v7.0 (Enterprise Kernel & Threat Intel Architecture)
+# Centinela EDR v7.0 (eBPF CO-RE, BPF LSM & Threat Intel)
 
-Plataforma completa de Endpoint Detection & Response (EDR) y Next-Gen Antivirus (NGAV) inspirada en CrowdStrike Falcon, desarrollada en Python, C (eBPF) y FastAPI.
+![Centinela CI](https://github.com/jegarciaveliz8-sys/centinela-edr/actions/workflows/ci.yml/badge.svg)
+
+Plataforma modular de Endpoint Detection & Response (EDR) para Linux construida en C (eBPF CO-RE / `libbpf`), Python y FastAPI.
 
 ## Arquitectura y Capacidades
-- **Telemetria en el Kernel (eBPF / BCC):** Hook directo en `sys_enter_execve` para capturar ejecuciones efimeras, arboles de procesos (`PPID -> PID`), hashes `SHA256` y variables de entorno (`LD_PRELOAD`).
-- **Deteccion Fileless y Memoria:** Identificacion de codigo cargado en RAM (`/dev/shm`, `memfd_create`) y secuestro de librerias dinamicas.
-- **Mapeo MITRE ATT&CK y Risk Score:** Clasificacion automatica por Tactica/Tecnica y calculo dinamico de riesgo por host (0-100).
-- **Threat Intelligence:** Integracion asincrona con la API de VirusTotal para reputacion de hashes en tiempo real.
-- **Prevencion Activa (Auto-Kill) y Contencion:** Bloqueo inmediato de procesos maliciosos, aislamiento de red (`Network Containment`) y bloqueo de IPs via `iptables`.
-- **Real-Time Response (RTR):** Consola forense interactiva desde el navegador web.
-- **Tamper Protection:** Autoproteccion del sensor mediante inmutabilidad de archivos a nivel de sistema (`chattr +i`) controlada desde la consola SOC.
-
-## Despliegue Rapido
-1. Iniciar Servidor Central (HTTPS + Autenticacion):
-   `uvicorn server.main:app --host 0.0.0.0 --port 8443 --ssl-keyfile certs/key.pem --ssl-certfile certs/cert.pem`
-
-2. Desplegar Sensor en cualquier endpoint Linux en 1 comando:
-   `curl -sk https://<IP_SERVIDOR>:8443/install.sh | sudo bash`
+- **Sensor nativo eBPF CO-RE (`sensor_core/`):** Telemetría en `BPF_MAP_TYPE_RINGBUF` con `cgroup_id` para `execve`, `execveat`, `tcp_v4_connect`, `tcp_v6_connect`, DNS (`udp_sendmsg`), `ptrace`, `memfd_create`, `mprotect (PROT_EXEC)`, `commit_creds` e `init_module`/`finit_module`.
+- **Prevención síncrona y Tamper Guard (BPF LSM):** Bloqueo en kernel (`-EPERM`) sobre ejecuciones en `/dev/shm/` y `memfd:`, escritura en `/etc/ld.so.preload` y señales `SIGKILL`/`SIGTERM` contra el PID del sensor.
+- **Transporte mTLS y Enrollment (`server/modules/enrollment.py`):** CA raíz propia (`--ssl-cert-reqs 2`), cola offline en disco (`/var/lib/centinela/spool`) e inscripción con tokens de un solo uso.
+- **Threat Graph, IOAs y Threat Intel (`server/ingest/`, `server/correlator/`):** Correlación en ventana de 120 s (incluyendo `T1505.003`), linaje por `process_guid`, caché persistente de VirusTotal v3 (24 h), firmas YARA (`rules/centinela.yar`) y playbooks SOAR.
+- **RTR, Cuarentena y Plataforma (`server/rtr/`, `server/modules/`, `deploy/`):** Lista blanca de comandos con bitácora SQLite, aislamiento con tabla dedicada `nftables` (`deploy/quarantine.sh`), escaneo de paquetes vía OSV (`spotlight.py`) y política de anillos (`deploy/release_rings.json`).
