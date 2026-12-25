@@ -1,7 +1,13 @@
-import os, sqlite3
-DB_URL = os.getenv("DATABASE_URL", "")
-def get_conn():
-    if DB_URL.startswith("postgres"):
-        import psycopg2
-        return psycopg2.connect(DB_URL), "%s"
-    return sqlite3.connect("centinela.db"), "?"
+import os
+import sqlite3
+
+DB_BACKEND = os.getenv("CENTINELA_DB_BACKEND", "sqlite")
+DB_PATH = os.getenv("CENTINELA_DB", "centinela.db")
+PG_DSN = os.getenv("CENTINELA_PG_DSN", "")
+
+def connect_sqlite(path: str | None = None) -> sqlite3.Connection:
+    conn = sqlite3.connect(path or DB_PATH, timeout=10.0)
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA busy_timeout=5000;")
+    return conn

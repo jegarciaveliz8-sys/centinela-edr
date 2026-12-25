@@ -1,11 +1,17 @@
 import os
 import sqlite3
 import time
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Depends
 from pydantic import BaseModel
+from server.correlator.anomaly import shadow_rarity_score
 from server.correlator.engine import IOACorrelator
+from server.correlator.exclusions import is_excluded
+from server.correlator.incidents import attach_alert_to_incident
 from server.correlator.soar import run_playbook
+from server.ingest.custom_iocs import match_custom_ioc
 from server.ingest.intel import check_hash_reputation, init_intel, scan_yara_file
+from server.ingest.pipeline import publish_to_bus, write_clickhouse_batch
+from server.tenant import resolve_tenant
 
 DB = os.getenv("CENTINELA_DB", "centinela.db")
 RETENTION_SEC = 30 * 86400
@@ -16,6 +22,8 @@ correlator = IOACorrelator()
 def init_store() -> None:
     init_intel()
     with sqlite3.connect(DB) as c:
+        c.execute("PRAGMA journal_mode=WAL;")
+        c.execute("PRAGMA busy_timeout=5000;")
         c.execute("""
             CREATE TABLE IF NOT EXISTS telemetry_graph (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -51,54 +59,110 @@ def init_store() -> None:
 
 init_store()
 
-def _async_enrich_and_respond(host_id: str, events: list[dict], initial_alerts: list[dict]) -> None:
+def _async_enrich_and_respond(
+    tenant_id: str,
+    host_id: str,
+    events: list[dict],
+    initial_alerts: list[dict],
+) -> None:
     now = time.time()
-    extra_alerts: list[dict] = list(initial_alerts)
+    candidates: list[dict] = list(initial_alerts)
+
     for ev in events:
         sha = ev.get("sha256", "")
         path = ev.get("path", "")
+        dst_ip = ev.get("dst_ip", "")
+        comm = ev.get("comm", "")
+
+        if comm and path:
+            shadow_rarity_score(tenant_id, comm, path)
+
+        for ioc_type, val in (("sha256", sha), ("ipv4", dst_ip)):
+            hit = match_custom_ioc(tenant_id, ioc_type, val)
+            if hit:
+                candidates.append({
+                    "host_id": host_id,
+                    "technique": "T1204" if ioc_type == "sha256" else "T1071",
+                    "rule": f"CUSTOM_IOC_{ioc_type.upper()}",
+                    "severity": hit["severity"],
+                    "detail": f"IOC ({hit['action']}) coincidente: {hit['value']}",
+                    "process_guid": ev.get("process_guid"),
+                    "path": path,
+                    "sha256": sha,
+                })
+
         if sha and check_hash_reputation(sha) >= 3:
-            extra_alerts.append({
+            candidates.append({
                 "host_id": host_id,
                 "technique": "T1204.002",
                 "rule": "THREAT_INTEL_MALICIOUS_HASH",
                 "severity": "CRITICAL",
-                "detail": f"Hash malicioso en {ev.get('comm')} ({sha[:12]}...)",
+                "detail": f"Hash malicioso en {comm} ({sha[:12]}...)",
                 "process_guid": ev.get("process_guid"),
+                "path": path,
+                "sha256": sha,
             })
+
         if ev.get("kind") in (1, 3) and path:
             yara_hits = scan_yara_file(path)
             if yara_hits:
-                extra_alerts.append({
+                candidates.append({
                     "host_id": host_id,
                     "technique": "T1027",
                     "rule": f"YARA_{yara_hits[0]}",
                     "severity": "CRITICAL",
                     "detail": f"Reglas YARA activadas ({', '.join(yara_hits)}) en {path}",
                     "process_guid": ev.get("process_guid"),
+                    "path": path,
+                    "sha256": sha,
                 })
 
-    if extra_alerts:
+    filtered = [
+        a for a in candidates
+        if not is_excluded(
+            tenant_id,
+            a["rule"],
+            path=a.get("path", ""),
+            sha256=a.get("sha256", ""),
+        )
+    ]
+
+    if filtered:
         with sqlite3.connect(DB) as c:
+            c.execute("PRAGMA busy_timeout=5000;")
             c.executemany("""
                 INSERT INTO ioa_alerts (ts, host_id, technique, rule, severity, detail, process_guid)
                 VALUES (?,?,?,?,?,?,?)
-            """, [(now, a["host_id"], a["technique"], a["rule"], a["severity"], a["detail"], a.get("process_guid", "")) for a in extra_alerts])
-        for alert in extra_alerts:
+            """, [
+                (now, a["host_id"], a["technique"], a["rule"], a["severity"], a["detail"], a.get("process_guid", ""))
+                for a in filtered
+            ])
+        for alert in filtered:
+            attach_alert_to_incident(tenant_id, host_id, alert["technique"], alert["severity"])
             run_playbook(alert)
+
+    publish_to_bus(tenant_id, host_id, events)
+    write_clickhouse_batch(tenant_id, host_id, events)
 
 class IngestBatch(BaseModel):
     host_id: str
     events: list[dict]
 
 @router.post("/ingest")
-def ingest_events(batch: IngestBatch, bg: BackgroundTasks) -> dict:
+def ingest_events(
+    batch: IngestBatch,
+    bg: BackgroundTasks,
+    tenant_id: str = Depends(resolve_tenant),
+) -> dict:
     now = time.time()
     triggered: list[dict] = []
     rows = []
 
     for ev in batch.events:
         hits = correlator.evaluate(batch.host_id, ev)
+        for h in hits:
+            h.setdefault("path", ev.get("path", ""))
+            h.setdefault("sha256", ev.get("sha256", ""))
         triggered.extend(hits)
         rows.append((
             now, batch.host_id, int(ev.get("cgroup_id", 0)),
@@ -110,6 +174,7 @@ def ingest_events(batch: IngestBatch, bg: BackgroundTasks) -> dict:
         ))
 
     with sqlite3.connect(DB) as c:
+        c.execute("PRAGMA busy_timeout=5000;")
         c.executemany("""
             INSERT INTO telemetry_graph
             (ts, host_id, cgroup_id, process_guid, parent_guid, pid, ppid, uid, kind, comm, path, dst_ip, dst_port, sha256)
@@ -117,8 +182,9 @@ def ingest_events(batch: IngestBatch, bg: BackgroundTasks) -> dict:
         """, rows)
         c.execute("DELETE FROM telemetry_graph WHERE ts < ?", (now - RETENTION_SEC,))
 
-    bg.add_task(_async_enrich_and_respond, batch.host_id, batch.events, triggered)
+    bg.add_task(_async_enrich_and_respond, tenant_id, batch.host_id, batch.events, triggered)
     return {
+        "tenant_id": tenant_id,
         "host_id": batch.host_id,
         "accepted": len(batch.events),
         "alerts_triggered": len(triggered),

@@ -176,3 +176,99 @@ def test_identity_ssh_bruteforce_and_containers(tmp_path, monkeypatch):
         _admin="soc-admin",
     )
     assert saved == {"ok": True, "saved": 1}
+
+def test_all_enterprise_layers(tmp_path, monkeypatch):
+    from agents_cross.macos_es_adapter import normalize_es_event
+    from agents_cross.windows_etw_adapter import normalize_etw_event
+    from server.correlator import anomaly, exclusions, incidents, soc_ops
+    from server.ingest import custom_iocs, stix_export
+    from server.modules import dlp_scan, fim, policies
+    from server.rtr import approvals
+    from server.tenant import resolve_tenant
+
+    tdb = str(tmp_path / "enterprise.db")
+    for mod, fn in (
+        (exclusions, "init_exclusions"),
+        (custom_iocs, "init_custom_iocs"),
+        (incidents, "init_incidents"),
+        (anomaly, "init_anomaly"),
+        (approvals, "init_approvals"),
+        (policies, "init_policies"),
+        (fim, "init_fim"),
+        (soc_ops, "init_soc_ops"),
+    ):
+        monkeypatch.setattr(mod, "DB", tdb)
+        getattr(mod, fn)()
+    monkeypatch.setattr(stix_export, "DB", tdb)
+
+    assert resolve_tenant("CN=acme:host-01,O=Centinela") == "acme"
+    assert resolve_tenant("CN=host-agent-01") == "default"
+
+    exclusions.add_exclusion(
+        exclusions.ExclusionReq(kind="path_prefix", value="/opt/admin/", reason="Herramienta interna"),
+        _admin="admin",
+        tenant_id="acme",
+    )
+    assert exclusions.is_excluded("acme", "ANY", path="/opt/admin/tool") is True
+    assert exclusions.is_excluded("acme", "ANY", path="/dev/shm/evil") is False
+
+    h = "b" * 64
+    custom_iocs.upsert_ioc(
+        custom_iocs.CustomIOCReq(ioc_type="sha256", value=h, action="prevent", severity="CRITICAL", ttl_hours=24),
+        _admin="admin",
+        tenant_id="acme",
+    )
+    assert custom_iocs.match_custom_ioc("acme", "sha256", h)["action"] == "prevent"
+    bundle = stix_export.export_stix_bundle(_admin="admin", tenant_id="acme")
+    assert bundle["type"] == "bundle" and len(bundle["objects"]) == 1
+
+    inc1 = incidents.attach_alert_to_incident("acme", "host-01", "T1620", "HIGH")
+    inc2 = incidents.attach_alert_to_incident("acme", "host-01", "T1071", "CRITICAL")
+    assert inc1 == inc2
+
+    s1 = anomaly.shadow_rarity_score("acme", "curl", "/usr/bin/curl")
+    s2 = anomaly.shadow_rarity_score("acme", "curl", "/usr/bin/curl")
+    assert s2 < s1
+
+    dlp = dlp_scan.scan_text_secrets(dlp_scan.TextScanReq(content="AKIA1234567890ABCDEF"), _admin="admin")
+    assert dlp["count"] == 1 and dlp["findings"][0]["secret_type"] == "AWS_ACCESS_KEY"
+
+    req = approvals.request_sensitive_action(
+        approvals.ApprovalReq(host_id="host-01", action="unisolate", requester_id="analyst-1"),
+        _admin="admin",
+        tenant_id="acme",
+    )
+    with pytest.raises(HTTPException) as exc:
+        approvals.decide_sensitive_action(
+            req["request_id"],
+            approvals.DecisionReq(approver_id="analyst-1", approve=True),
+            _admin="admin",
+            tenant_id="acme",
+        )
+    assert exc.value.status_code == 403
+    ok_dec = approvals.decide_sensitive_action(
+        req["request_id"],
+        approvals.DecisionReq(approver_id="analyst-2", approve=True),
+        _admin="admin",
+        tenant_id="acme",
+    )
+    assert ok_dec["status"] == "APPROVED"
+
+    policies.upsert_policy(
+        policies.PolicyReq(host_group="prod-db", mode="aggressive", auto_quarantine=True),
+        _admin="admin",
+        tenant_id="acme",
+    )
+    assert policies.get_policy("prod-db", _admin="admin", tenant_id="acme")["mode"] == "aggressive"
+
+    assert fim.check_file_integrity(fim.FIMSample(host_id="host-01", path="/etc/hosts", sha256="1" * 64), _admin="admin", tenant_id="acme")["status"] == "BASELINE_CREATED"
+    assert fim.check_file_integrity(fim.FIMSample(host_id="host-01", path="/etc/hosts", sha256="2" * 64), _admin="admin", tenant_id="acme")["drift"] is True
+
+    soc_ops.mark_sla(10, "open", _admin="admin", tenant_id="acme")
+    soc_ops.mark_sla(10, "ack", _admin="admin", tenant_id="acme")
+    sla = soc_ops.mark_sla(10, "contained", _admin="admin", tenant_id="acme")
+    assert sla["mtta_sec"] is not None and sla["mttc_sec"] is not None
+
+    win_ev = normalize_etw_event("win-01", {"ProcessId": 400, "ParentProcessId": 100, "ImageFileName": r"C:\Windows\System32\cmd.exe"})
+    mac_ev = normalize_es_event("mac-01", {"pid": 500, "ppid": 1, "executable_path": "/bin/zsh"})
+    assert win_ev["comm"] == "cmd.exe" and mac_ev["comm"] == "zsh"
