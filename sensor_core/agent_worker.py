@@ -21,8 +21,13 @@ SAFE_BINS = {"ps", "ss", "ls", "cat", "sha256sum", "uname", "id", "kill", "quara
 TELEMETRY_INTERVAL_SEC = 60.0
 _LAST_SYNC = 0.0
 
-ctx = ssl.create_default_context(cafile="pki/ca.crt")
-ctx.load_cert_chain(certfile="pki/agent-01.crt", keyfile="pki/agent-01.key")
+def _get_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context(cafile=os.getenv("CENTINELA_CA_FILE", "pki/ca.crt"))
+    ctx.load_cert_chain(
+        certfile=os.getenv("CENTINELA_CERT_FILE", "pki/agent-01.crt"),
+        keyfile=os.getenv("CENTINELA_KEY_FILE", "pki/agent-01.key"),
+    )
+    return ctx
 
 def _auth_headers(has_body: bool) -> dict[str, str]:
     headers: dict[str, str] = {}
@@ -41,7 +46,7 @@ def _req(path: str, payload: dict | None = None) -> dict:
         headers=_auth_headers(data is not None),
         method="POST" if data is not None else "GET",
     )
-    with urllib.request.urlopen(req, context=ctx, timeout=4) as resp:
+    with urllib.request.urlopen(req, context=_get_ssl_context(), timeout=4) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 def run_safe(cmdline: str) -> tuple[str, str]:
