@@ -1,0 +1,8 @@
+[Unit]
+Description=Centinela EDR Verificador de Actualizacion Firmada (Ed25519)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/jose/centinela_edr
+ExecStart=/bin/bash -c 'if [[ -f /var/lib/centinela/releases/pub.pem && -f /var/lib/centinela/releases/centinela-sensor.new && -f /var/lib/centinela/releases/centinela-sensor.sig ]]; then /home/jose/centinela_edr/deploy/apply_update.sh /var/lib/centinela/releases/pub.pem /var/lib/centinela/releases/centinela-sensor.new /var/lib/centinela/releases/centinela-sensor.sig; fi'

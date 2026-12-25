@@ -1,0 +1,10 @@
+[Unit]
+Description=Revision diaria de actualizaciones firmadas de Centinela EDR
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=24h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
