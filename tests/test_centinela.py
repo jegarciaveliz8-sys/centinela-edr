@@ -64,7 +64,7 @@ def test_rtr_allowlist_and_audit(tmp_path, monkeypatch):
         operator="soc-analyst",
         host_id="host-01",
         command="ps aux",
-    ))
+    ), admin="soc-analyst")
     assert ok["ok"] is True
     assert ok["bin"] == "ps"
 
@@ -73,7 +73,7 @@ def test_rtr_allowlist_and_audit(tmp_path, monkeypatch):
             operator="soc-analyst",
             host_id="host-01",
             command="rm -rf /",
-        ))
+        ), admin="soc-analyst")
     assert exc.value.status_code == 403
 
     with sqlite3.connect(test_db) as c:

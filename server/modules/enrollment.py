@@ -3,7 +3,8 @@ import secrets
 import sqlite3
 import subprocess
 import time
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from server.auth import require_admin
 from pydantic import BaseModel
 
 DB = os.getenv("CENTINELA_DB", "centinela.db")
@@ -35,7 +36,7 @@ class EnrollRequest(BaseModel):
     csr_pem: str
 
 @router.post("/token")
-def create_one_time_token(ttl_minutes: int = 15) -> dict:
+def create_one_time_token(ttl_minutes: int = 15, _admin: str = Depends(require_admin)) -> dict:
     tok = secrets.token_urlsafe(24)
     exp = time.time() + (ttl_minutes * 60)
     with sqlite3.connect(DB) as c:
@@ -82,7 +83,7 @@ def sign_agent_csr(req: EnrollRequest) -> dict:
     return {"host_id": req.host_id, "certificate_pem": cert_pem}
 
 @router.post("/revoke/{host_id}")
-def revoke_host(host_id: str) -> dict:
+def revoke_host(host_id: str, _admin: str = Depends(require_admin)) -> dict:
     with sqlite3.connect(DB) as c:
         c.execute("UPDATE enrolled_hosts SET revoked=1 WHERE host_id=?", (host_id,))
     return {"host_id": host_id, "revoked": True}

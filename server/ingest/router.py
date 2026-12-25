@@ -1,7 +1,7 @@
 import os
 import sqlite3
 import time
-from fastapi import APIRouter
+from fastapi import APIRouter, BackgroundTasks
 from pydantic import BaseModel
 from server.correlator.engine import IOACorrelator
 from server.correlator.soar import run_playbook
@@ -51,37 +51,26 @@ def init_store() -> None:
 
 init_store()
 
-class IngestBatch(BaseModel):
-    host_id: str
-    events: list[dict]
-
-@router.post("/ingest")
-def ingest_events(batch: IngestBatch) -> dict:
+def _async_enrich_and_respond(host_id: str, events: list[dict], initial_alerts: list[dict]) -> None:
     now = time.time()
-    triggered: list[dict] = []
-    soar_executed: list[dict] = []
-    rows = []
-
-    for ev in batch.events:
+    extra_alerts: list[dict] = list(initial_alerts)
+    for ev in events:
         sha = ev.get("sha256", "")
         path = ev.get("path", "")
-        hits = correlator.evaluate(batch.host_id, ev)
-
         if sha and check_hash_reputation(sha) >= 3:
-            hits.append({
-                "host_id": batch.host_id,
+            extra_alerts.append({
+                "host_id": host_id,
                 "technique": "T1204.002",
                 "rule": "THREAT_INTEL_MALICIOUS_HASH",
                 "severity": "CRITICAL",
                 "detail": f"Hash malicioso en {ev.get('comm')} ({sha[:12]}...)",
                 "process_guid": ev.get("process_guid"),
             })
-
         if ev.get("kind") in (1, 3) and path:
             yara_hits = scan_yara_file(path)
             if yara_hits:
-                hits.append({
-                    "host_id": batch.host_id,
+                extra_alerts.append({
+                    "host_id": host_id,
                     "technique": "T1027",
                     "rule": f"YARA_{yara_hits[0]}",
                     "severity": "CRITICAL",
@@ -89,19 +78,35 @@ def ingest_events(batch: IngestBatch) -> dict:
                     "process_guid": ev.get("process_guid"),
                 })
 
-        for alert in hits:
-            actions = run_playbook(alert)
-            if actions:
-                soar_executed.append({"rule": alert["rule"], "actions": actions})
+    if extra_alerts:
+        with sqlite3.connect(DB) as c:
+            c.executemany("""
+                INSERT INTO ioa_alerts (ts, host_id, technique, rule, severity, detail, process_guid)
+                VALUES (?,?,?,?,?,?,?)
+            """, [(now, a["host_id"], a["technique"], a["rule"], a["severity"], a["detail"], a.get("process_guid", "")) for a in extra_alerts])
+        for alert in extra_alerts:
+            run_playbook(alert)
 
+class IngestBatch(BaseModel):
+    host_id: str
+    events: list[dict]
+
+@router.post("/ingest")
+def ingest_events(batch: IngestBatch, bg: BackgroundTasks) -> dict:
+    now = time.time()
+    triggered: list[dict] = []
+    rows = []
+
+    for ev in batch.events:
+        hits = correlator.evaluate(batch.host_id, ev)
         triggered.extend(hits)
         rows.append((
             now, batch.host_id, int(ev.get("cgroup_id", 0)),
             ev.get("process_guid", ""), ev.get("parent_guid", ""),
             int(ev.get("pid", 0)), int(ev.get("ppid", 0)),
             int(ev.get("uid", 0)), int(ev.get("kind", 0)),
-            ev.get("comm", ""), path,
-            ev.get("dst_ip", ""), int(ev.get("dst_port", 0)), sha,
+            ev.get("comm", ""), ev.get("path", ""),
+            ev.get("dst_ip", ""), int(ev.get("dst_port", 0)), ev.get("sha256", ""),
         ))
 
     with sqlite3.connect(DB) as c:
@@ -110,18 +115,13 @@ def ingest_events(batch: IngestBatch) -> dict:
             (ts, host_id, cgroup_id, process_guid, parent_guid, pid, ppid, uid, kind, comm, path, dst_ip, dst_port, sha256)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """, rows)
-        if triggered:
-            c.executemany("""
-                INSERT INTO ioa_alerts (ts, host_id, technique, rule, severity, detail, process_guid)
-                VALUES (?,?,?,?,?,?,?)
-            """, [(now, a["host_id"], a["technique"], a["rule"], a["severity"], a["detail"], a.get("process_guid", "")) for a in triggered])
         c.execute("DELETE FROM telemetry_graph WHERE ts < ?", (now - RETENTION_SEC,))
 
+    bg.add_task(_async_enrich_and_respond, batch.host_id, batch.events, triggered)
     return {
         "host_id": batch.host_id,
         "accepted": len(batch.events),
         "alerts_triggered": len(triggered),
-        "soar_actions": soar_executed,
     }
 
 @router.get("/ingest/alerts")

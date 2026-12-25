@@ -6,6 +6,7 @@ import requests
 DB = os.getenv("CENTINELA_DB", "centinela.db")
 VT_API_KEY = os.getenv("VT_API_KEY", "")
 TTL_SEC = 86400
+_YARA_CACHE: dict[str, object] = {}
 
 def init_intel() -> None:
     with sqlite3.connect(DB) as c:
@@ -56,7 +57,10 @@ def scan_yara_file(path: str, rules_path: str = "rules/centinela.yar") -> list[s
         import yara
         if not os.path.exists(rules_path) or not os.path.exists(path):
             return []
-        rules = yara.compile(filepath=rules_path)
+        rules = _YARA_CACHE.get(rules_path)
+        if rules is None:
+            rules = yara.compile(filepath=rules_path)
+            _YARA_CACHE[rules_path] = rules
         return [m.rule for m in rules.match(path, timeout=5)]
     except Exception:
         return []

@@ -2,7 +2,8 @@ import os
 import sqlite3
 import subprocess
 import time
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+from server.auth import require_admin
 from pydantic import BaseModel
 
 DB = os.getenv("CENTINELA_DB", "centinela.db")
@@ -43,7 +44,7 @@ class USBReport(BaseModel):
     action: str
 
 @router.post("/inventory")
-def save_inventory(rep: InventoryReport) -> dict:
+def save_inventory(rep: InventoryReport, _admin: str = Depends(require_admin)) -> dict:
     now = time.time()
     with sqlite3.connect(DB) as c:
         c.executemany(
@@ -53,7 +54,7 @@ def save_inventory(rep: InventoryReport) -> dict:
     return {"ok": True, "saved": len(rep.packages)}
 
 @router.post("/usb")
-def log_usb(ev: USBReport) -> dict:
+def log_usb(ev: USBReport, _admin: str = Depends(require_admin)) -> dict:
     with sqlite3.connect(DB) as c:
         c.execute(
             "INSERT INTO usb_events (ts, host_id, vendor_id, product_id, action) VALUES (?,?,?,?,?)",

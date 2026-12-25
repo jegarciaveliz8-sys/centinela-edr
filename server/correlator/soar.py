@@ -6,6 +6,9 @@ import urllib.request
 
 DB = os.getenv("CENTINELA_DB", "centinela.db")
 WEBHOOK_URL = os.getenv("CENTINELA_WEBHOOK_URL", "")
+AUTO_QUARANTINE = os.getenv("CENTINELA_SOAR_AUTO_QUARANTINE", "0") == "1"
+COOLDOWN_SEC = int(os.getenv("CENTINELA_SOAR_COOLDOWN_SEC", "300"))
+_LAST_RUN: dict[tuple[str, str], float] = {}
 
 def init_soar() -> None:
     with sqlite3.connect(DB) as c:
@@ -24,11 +27,15 @@ init_soar()
 def run_playbook(alert: dict) -> list[str]:
     if alert.get("severity") != "CRITICAL":
         return []
-    actions: list[str] = ["QUEUE_QUARANTINE"]
     now = time.time()
     host_id = alert.get("host_id", "unknown")
     rule = alert.get("rule", "UNKNOWN")
+    key = (host_id, rule)
+    if (now - _LAST_RUN.get(key, 0.0)) < COOLDOWN_SEC:
+        return ["SUPPRESSED_COOLDOWN"]
+    _LAST_RUN[key] = now
 
+    actions: list[str] = ["QUEUE_QUARANTINE" if AUTO_QUARANTINE else "DRY_RUN_QUARANTINE"]
     if WEBHOOK_URL:
         try:
             body = json.dumps(alert).encode("utf-8")
