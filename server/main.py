@@ -218,3 +218,10 @@ app.include_router(soc_feedback_router)
 
 from server.correlator.soc_ops import router as soc_ops_router
 app.include_router(soc_ops_router)
+
+from server.correlator.exclusions import router as exclusions_router
+from server.modules.posture import router as posture_router
+from server.rtr.evidence import router as evidence_router
+app.include_router(exclusions_router)
+app.include_router(posture_router)
+app.include_router(evidence_router)
