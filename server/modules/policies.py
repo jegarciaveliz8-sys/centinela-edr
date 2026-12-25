@@ -104,3 +104,61 @@ def get_policy(
         "auto_quarantine": bool(row[3]),
         "updated_at": row[4],
     }
+
+def init_folder_rules() -> None:
+    with sqlite3.connect(DB) as c:
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS blocked_folder_rules (
+                tenant_id TEXT NOT NULL,
+                host_group TEXT NOT NULL,
+                folder TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, host_group, folder)
+            )
+        """)
+
+init_folder_rules()
+
+class FolderRuleReq(BaseModel):
+    host_group: str = "default"
+    folder: str
+    mode: str = "prevent"
+
+@router.post("/folders")
+def upsert_folder_rule(
+    req: FolderRuleReq,
+    _admin: str = Depends(require_admin),
+    tenant_id: str = Depends(resolve_tenant),
+) -> dict:
+    folder = req.folder.strip()
+    if not folder.startswith("/"):
+        raise HTTPException(status_code=400, detail="La carpeta debe iniciar con /")
+    if not folder.endswith("/"):
+        folder += "/"
+    if req.mode not in {"detect", "prevent"}:
+        raise HTTPException(status_code=400, detail="mode invalido: usa detect o prevent")
+    group = req.host_group.strip().lower()
+    with sqlite3.connect(DB) as c:
+        c.execute(
+            """
+            INSERT INTO blocked_folder_rules (tenant_id, host_group, folder, mode)
+            VALUES (?,?,?,?)
+            ON CONFLICT(tenant_id, host_group, folder) DO UPDATE SET mode=excluded.mode
+            """,
+            (tenant_id, group, folder, req.mode),
+        )
+    return {"ok": True, "tenant_id": tenant_id, "host_group": group, "folder": folder, "mode": req.mode}
+
+@router.get("/folders/{host_group}")
+def list_folder_rules(
+    host_group: str,
+    _admin: str = Depends(require_admin),
+    tenant_id: str = Depends(resolve_tenant),
+) -> dict:
+    group = host_group.strip().lower()
+    with sqlite3.connect(DB) as c:
+        rows = c.execute(
+            "SELECT folder, mode FROM blocked_folder_rules WHERE tenant_id=? AND host_group=? ORDER BY folder ASC",
+            (tenant_id, group),
+        ).fetchall()
+    return {"host_group": group, "folders": [{"folder": r[0], "mode": r[1]} for r in rows]}

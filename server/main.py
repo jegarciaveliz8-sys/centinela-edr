@@ -81,8 +81,16 @@ def index(req: Request, user: str = Depends(check_web)):
 @app.get("/health")
 def health(user: str = Depends(check_web)):
     c = sqlite3.connect(DB)
-    cnt = c.execute("SELECT COUNT(*) FROM events").fetchone()[0]; c.close()
-    return {"events_count": cnt, "hosts": HOSTS}
+    cnt = c.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    merged_hosts = dict(HOSTS)
+    try:
+        cnt += c.execute("SELECT COUNT(*) FROM telemetry_graph").fetchone()[0]
+        for hid, ts in c.execute("SELECT host_id, ts FROM sensor_health").fetchall():
+            merged_hosts.setdefault(hid, {"ip": "eBPF", "isolated": False, "risk_score": 0, "tamper": True})["last_seen"] = str(ts)
+    except sqlite3.OperationalError:
+        pass
+    c.close()
+    return {"events_count": cnt, "hosts": merged_hosts}
 
 @app.post("/events")
 def post_event(ev: Event, bg: BackgroundTasks, authorization: str | None = Header(default=None)):
@@ -167,8 +175,25 @@ def get_cmds(host_id: str, authorization: str | None = Header(default=None)):
 @app.get("/alerts")
 def alerts(user: str = Depends(check_web)):
     c = sqlite3.connect(DB)
-    rows = c.execute("SELECT host, type, ts, data, alert, mitre, severity FROM events WHERE alert != '' ORDER BY id DESC LIMIT 40").fetchall(); c.close()
-    return [{"host_id": r[0], "event_type": r[1], "timestamp": r[2], "data": json.loads(r[3]), "alert_msg": r[4], "mitre": r[5], "severity": r[6]} for r in rows]
+    rows = c.execute("SELECT host, type, ts, data, alert, mitre, severity FROM events WHERE alert != '' ORDER BY id DESC LIMIT 40").fetchall()
+    out = [{"host_id": r[0], "event_type": r[1], "timestamp": r[2], "data": json.loads(r[3]), "alert_msg": r[4], "mitre": r[5], "severity": r[6]} for r in rows]
+    try:
+        ioa_rows = c.execute("SELECT host_id, ts, technique, rule, severity, detail, process_guid FROM ioa_alerts ORDER BY id DESC LIMIT 40").fetchall()
+        sev_map = {"LOW": 30, "MEDIUM": 55, "HIGH": 80, "CRITICAL": 100}
+        for r in ioa_rows:
+            out.append({
+                "host_id": r[0],
+                "event_type": "ioa_v7",
+                "timestamp": str(r[1]),
+                "data": {"process_guid": r[6], "detail": r[5]},
+                "alert_msg": f"{r[3]}: {r[5]}",
+                "mitre": r[2],
+                "severity": sev_map.get(r[4], 70),
+            })
+    except sqlite3.OperationalError:
+        pass
+    c.close()
+    return out[:40]
 
 @app.get("/rules")
 def get_rules(user: str = Depends(check_web)):
