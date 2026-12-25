@@ -225,3 +225,12 @@ from server.rtr.evidence import router as evidence_router
 app.include_router(exclusions_router)
 app.include_router(posture_router)
 app.include_router(evidence_router)
+
+from server.ingest.custom_iocs import router as custom_iocs_router
+from server.correlator.incidents import router as incidents_router
+from server.ingest.stix_export import router as stix_router
+from server.modules.dlp_scan import router as dlp_router
+app.include_router(custom_iocs_router)
+app.include_router(incidents_router)
+app.include_router(stix_router)
+app.include_router(dlp_router)
