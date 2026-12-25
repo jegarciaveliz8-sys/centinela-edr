@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: centinela-edr-api
+    runtime: python
+    plan: free
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: uvicorn server.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: CENTINELA_USER
+        value: admin
+      - key: CENTINELA_PASS
+        generateValue: true
+      - key: CENTINELA_TOKEN
+        generateValue: true
+      - key: CENTINELA_SOAR_AUTO_QUARANTINE
+        value: "0"
+      - key: CENTINELA_DB
+        value: /tmp/centinela.db
+      - key: VT_API_KEY
+        sync: false
