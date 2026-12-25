@@ -102,3 +102,41 @@ def test_intel_vt_v3_url_and_cache(tmp_path, monkeypatch):
 
 def test_yara_rules_file_present():
     assert os.path.exists("rules/centinela.yar")
+
+def test_agent_worker_allowlist():
+    from sensor_core.agent_worker import run_safe
+
+    status_blocked, _ = run_safe("rm -rf /tmp/algo")
+    assert status_blocked == "BLOCKED"
+
+    status_ok, out = run_safe("uname -s")
+    assert status_ok == "DONE"
+    assert "Linux" in out
+
+def test_rtr_poll_and_result_cycle(tmp_path, monkeypatch):
+    test_db = str(tmp_path / "rtr_cycle.db")
+    monkeypatch.setattr(rtr_router, "DB", test_db)
+    rtr_router.init_rtr_audit()
+
+    queued = rtr_router.dispatch_rtr(
+        rtr_router.RTRCommand(operator="soc", host_id="host-02", command="id"),
+        admin="soc-admin",
+    )
+    polled = rtr_router.poll_host_commands("host-02")
+    assert len(polled["commands"]) == 1
+    assert polled["commands"][0]["id"] == queued["audit_id"]
+
+    # Una segunda consulta no debe repetir la misma orden ya despachada
+    assert rtr_router.poll_host_commands("host-02")["commands"] == []
+
+    rtr_router.submit_result(rtr_router.RTRResult(
+        audit_id=queued["audit_id"],
+        status="DONE",
+        output="uid=0(root)",
+    ))
+    with sqlite3.connect(test_db) as c:
+        row = c.execute(
+            "SELECT status, output FROM rtr_audit WHERE id=?",
+            (queued["audit_id"],),
+        ).fetchone()
+    assert row == ("DONE", "uid=0(root)")
