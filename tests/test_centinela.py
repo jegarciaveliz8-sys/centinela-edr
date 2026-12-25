@@ -272,3 +272,29 @@ def test_all_enterprise_layers(tmp_path, monkeypatch):
     win_ev = normalize_etw_event("win-01", {"ProcessId": 400, "ParentProcessId": 100, "ImageFileName": r"C:\Windows\System32\cmd.exe"})
     mac_ev = normalize_es_event("mac-01", {"pid": 500, "ppid": 1, "executable_path": "/bin/zsh"})
     assert win_ev["comm"] == "cmd.exe" and mac_ev["comm"] == "zsh"
+
+def test_windows_sysmon_and_macos_eslogger_readers():
+    from agents_cross.macos_es_reader import parse_eslogger_line
+    from agents_cross.windows_sysmon_reader import parse_sysmon_xml
+
+    sample_xml = """
+    <Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+      <System><EventID>1</EventID></System>
+      <EventData>
+        <Data Name="ProcessId">4242</Data>
+        <Data Name="ParentProcessId">1000</Data>
+        <Data Name="Image">C:\\Windows\\System32\\powershell.exe</Data>
+        <Data Name="Hashes">SHA256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</Data>
+      </EventData>
+    </Event>
+    """
+    win_events = parse_sysmon_xml(sample_xml, host_id="win-01")
+    assert len(win_events) == 1
+    assert win_events[0]["comm"] == "powershell.exe"
+    assert win_events[0]["sha256"] == "a" * 64
+
+    mac_line = '{"process":{"ppid":1,"cdhash":"deadbeef","executable":{"path":"/usr/bin/curl"},"audit_token":{"pid":777,"euid":501}}}'
+    mac_ev = parse_eslogger_line(mac_line, host_id="mac-01")
+    assert mac_ev is not None
+    assert mac_ev["pid"] == 777
+    assert mac_ev["comm"] == "curl"
