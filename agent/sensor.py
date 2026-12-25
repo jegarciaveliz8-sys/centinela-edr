@@ -1,10 +1,10 @@
-import hashlib, os, socket, subprocess, time, urllib3
-urllib3.disable_warnings()
+import hashlib, os, socket, subprocess, threading, time, urllib3
 from urllib.parse import urlparse
 import psutil, requests
 
-SRV = os.getenv("CENTINELA_SERVER", "http://127.0.0.1:8000")
-HDR = {"Authorization": "Bearer token-lab-cambia-esto"}
+urllib3.disable_warnings()
+SRV = os.getenv("CENTINELA_SERVER", "https://127.0.0.1:8443")
+HDR = {"Authorization": f"Bearer {os.getenv('CENTINELA_TOKEN', 'token-lab-cambia-esto')}"}
 HOST = socket.gethostname()
 SAFE_PIDS = {1, os.getpid()}
 
@@ -28,6 +28,51 @@ def send(t, d):
     try: requests.post(f"{SRV}/events", json={"host_id": HOST, "event_type": t, "data": d}, headers=HDR, timeout=2, verify=False)
     except: pass
 
+def start_ebpf_kernel_hook():
+    try:
+        from bcc import BPF
+        bpf_code = """
+        #include <uapi/linux/ptrace.h>
+        #include <linux/sched.h>
+        struct data_t { u32 pid; u32 ppid; char comm[TASK_COMM_LEN]; char fname[128]; };
+        BPF_PERF_OUTPUT(events);
+        TRACEPOINT_PROBE(syscalls, sys_enter_execve) {
+            struct data_t data = {};
+            struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+            data.pid = bpf_get_current_pid_tgid() >> 32;
+            data.ppid = task->real_parent->tgid;
+            bpf_get_current_comm(&data.comm, sizeof(data.comm));
+            bpf_probe_read_user_str(&data.fname, sizeof(data.fname), args->filename);
+            events.perf_submit(args, &data, sizeof(data));
+            return 0;
+        }
+        """
+        b = BPF(text=bpf_code)
+        def handle_event(cpu, data, size):
+            ev = b["events"].event(data)
+            pid, ppid = ev.pid, ev.ppid
+            if pid in SAFE_PIDS: return
+            fname = ev.fname.decode("utf-8", "replace")
+            name = os.path.basename(fname) or ev.comm.decode("utf-8", "replace")
+            try:
+                p = psutil.Process(pid)
+                cmdline = " ".join(p.cmdline()) or fname
+                env_str = " ".join(f"{k}={v}" for k, v in p.environ().items() if "PRELOAD" in k.upper())
+            except:
+                cmdline, env_str = fname, ""
+            try: pname = psutil.Process(ppid).name()
+            except: pname = "kernel/efímero"
+            send("process", {
+                "source": "eBPF-KERNEL", "pid": pid, "ppid": ppid, "parent_name": pname,
+                "name": name, "exe": fname, "cmdline": cmdline, "env": env_str, "sha256": sha256(fname)
+            })
+        b["events"].open_perf_buffer(handle_event)
+        print("[+] Sonda eBPF inyectada en el Kernel de Linux (sys_enter_execve activo)")
+        while True:
+            b.perf_buffer_poll()
+    except Exception as e:
+        print(f"[!] eBPF no disponible ({e}), operando en modo espacio de usuario.")
+
 def exec_cmd(c):
     act, tgt = c.get("action"), str(c.get("target", ""))
     sip = urlparse(SRV).hostname or "127.0.0.1"
@@ -36,7 +81,7 @@ def exec_cmd(c):
             pid = int(tgt)
             if pid > 100 and pid not in SAFE_PIDS:
                 psutil.Process(pid).kill()
-                print(f"[NGAV] Proceso terminado PID {pid}")
+                print(f"[NGAV] Amenaza bloqueada y terminada PID {pid}")
         except: pass
     elif act == "rtr":
         try:
@@ -53,27 +98,22 @@ def exec_cmd(c):
             subprocess.run(["iptables", "-A", "INPUT", "-s", d, "-j", "ACCEPT"], check=False)
         subprocess.run(["iptables", "-P", "OUTPUT", "DROP"], check=False)
         subprocess.run(["iptables", "-P", "INPUT", "DROP"], check=False)
+    elif act == "disable_tamper":
+        set_tamper_protection(False)
+    elif act == "enable_tamper":
+        set_tamper_protection(True)
     elif act == "unisolate":
         subprocess.run(["iptables", "-P", "OUTPUT", "ACCEPT"], check=False)
         subprocess.run(["iptables", "-P", "INPUT", "ACCEPT"], check=False)
         subprocess.run(["iptables", "-F"], check=False)
 
 def run():
-    pids = {p.pid for p in psutil.process_iter()}
+    threading.Thread(target=start_ebpf_kernel_hook, daemon=True).start()
     conns = set()
     files = {f: os.path.getmtime(f) for f in ["/etc/passwd", "/etc/hosts"] if os.path.exists(f)}
     send("heartbeat", {"status": "online"})
-    print(f"Sensor Centinela v4.0 activo en [{HOST}] -> {SRV}")
+    print(f"Sensor Centinela EDR v6.0 activo en [{HOST}] -> {SRV}")
     while True:
-        for p in psutil.process_iter(["pid", "ppid", "name", "exe", "cmdline"]):
-            pid = p.info["pid"]
-            if pid not in pids:
-                pids.add(pid)
-                ppid = p.info.get("ppid")
-                try: pname = psutil.Process(ppid).name() if ppid else "kernel"
-                except: pname = "terminado"
-                send("process", {"pid": pid, "ppid": ppid, "parent_name": pname, "name": p.info.get("name"),
-                                 "cmdline": " ".join(p.info.get("cmdline") or []), "sha256": sha256(p.info.get("exe"))})
         for c in psutil.net_connections(kind="inet"):
             if c.raddr and c.status == "ESTABLISHED":
                 k = (c.pid, c.raddr.ip, c.raddr.port)
@@ -89,7 +129,18 @@ def run():
             if r.status_code == 200:
                 for cmd in r.json().get("commands", []): exec_cmd(cmd)
         except: pass
-        time.sleep(0.3)
+        time.sleep(0.5)
 
 if __name__ == "__main__":
     run()
+
+def set_tamper_protection(enable: bool):
+    flag = "+i" if enable else "-i"
+    target_file = os.path.abspath(__file__)
+    subprocess.run(["chattr", flag, target_file], check=False)
+    if os.path.exists("/etc/systemd/system/centinela-sensor.service"):
+        subprocess.run(["chattr", flag, "/etc/systemd/system/centinela-sensor.service"], check=False)
+    print(f"[TAMPER PROTECTION] Autodefensa de archivos {'ACTIVADA (+i)' if enable else 'DESACTIVADA (-i)'}")
+
+# Activar autoprotección al iniciar
+set_tamper_protection(True)

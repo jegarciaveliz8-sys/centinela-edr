@@ -1,6 +1,6 @@
-import json, os, secrets, sqlite3
+import json, os, secrets, sqlite3, requests
 from datetime import datetime, timezone
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
@@ -9,22 +9,29 @@ from pydantic import BaseModel
 app = FastAPI()
 security = HTTPBasic()
 templates = Jinja2Templates(directory="server/templates")
+
 TOKEN = os.getenv("CENTINELA_TOKEN", "token-lab-cambia-esto")
 WEB_USER = os.getenv("CENTINELA_USER", "admin")
 WEB_PASS = os.getenv("CENTINELA_PASS", "Centinela2026!")
+VT_API_KEY = os.getenv("VT_API_KEY", "")  # Opcional: Pon tu API Key gratuita de VirusTotal
 DB = "centinela.db"
-CMDS, HOSTS = {}, {}
+
+CMDS, HOSTS, VT_CACHE = {}, {}, {}
 
 def init_db():
     c = sqlite3.connect(DB)
-    c.execute("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, host TEXT, type TEXT, ts TEXT, data TEXT, alert TEXT)")
-    c.execute("CREATE TABLE IF NOT EXISTS rules (id INTEGER PRIMARY KEY, rtype TEXT, pat TEXT, desc TEXT, kill INTEGER)")
+    c.execute("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, host TEXT, type TEXT, ts TEXT, data TEXT, alert TEXT, mitre TEXT, severity INT)")
+    c.execute("CREATE TABLE IF NOT EXISTS rules (id INTEGER PRIMARY KEY, rtype TEXT, pat TEXT, desc TEXT, mitre TEXT, sev INT, kill INTEGER)")
     c.execute("CREATE TABLE IF NOT EXISTS rtr (id INTEGER PRIMARY KEY, host TEXT, cmd TEXT, out TEXT, ts TEXT)")
     if c.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 0:
-        c.executemany("INSERT INTO rules (rtype, pat, desc, kill) VALUES (?,?,?,?)", [
-            ("proc_name", "nc", "Netcat detectado", 0),
-            ("proc_name", "sleep", "Proceso de prueba Sleep", 0),
-            ("cmdline", "/dev/tcp/", "Reverse Shell Bash", 1)
+        c.executemany("INSERT INTO rules (rtype, pat, desc, mitre, sev, kill) VALUES (?,?,?,?,?,?)", [
+            ("proc_name", "nc", "Netcat Reverse Shell", "T1059.004 - Unix Shell", 75, 0),
+            ("proc_name", "sleep", "Simulación de Amenaza (Sleep)", "T1059 - Command Execution", 30, 0),
+            ("cmdline", "/dev/tcp/", "Bash TCP Reverse Shell", "T1059.004 - Unix Shell", 95, 1),
+            ("cmdline", "/dev/shm/", "Ejecución Fileless en Memoria RAM (/dev/shm)", "T1620 - Reflective Code Loading", 90, 1),
+            ("cmdline", "memfd:", "Ejecución Anónima en Memoria (memfd_create)", "T1620 - Reflective Code Loading", 95, 1),
+            ("env", "ld_preload", "Secuestro de Librerías (LD_PRELOAD Hijacking)", "T1574.006 - Dynamic Linker Hijacking", 85, 1),
+            ("path_prefix", "/tmp/", "Ejecución de binario desde carpeta temporal (/tmp)", "T1204 - User Execution", 60, 0)
         ])
     c.commit(); c.close()
 
@@ -37,17 +44,33 @@ class CmdReq(BaseModel):
     host_id: str; action: str; target: str = ""
 
 class RuleReq(BaseModel):
-    rule_type: str; pattern: str; description: str; auto_kill: bool = False
+    rule_type: str; pattern: str; description: str; mitre: str = "T1059"; severity: int = 50; auto_kill: bool = False
 
 def check_web(creds: HTTPBasicCredentials = Depends(security)):
-    u_ok = secrets.compare_digest(creds.username, WEB_USER)
-    p_ok = secrets.compare_digest(creds.password, WEB_PASS)
-    if not (u_ok and p_ok):
+    if not (secrets.compare_digest(creds.username, WEB_USER) and secrets.compare_digest(creds.password, WEB_PASS)):
         raise HTTPException(status_code=401, headers={"WWW-Authenticate": "Basic"})
     return creds.username
 
 def check_token(h: str | None):
     if h != f"Bearer {TOKEN}": raise HTTPException(401)
+
+def check_virustotal(sha256: str, host_id: str, pid: int, proc_name: str):
+    if not VT_API_KEY or not sha256 or sha256 == "N/A" or sha256 in VT_CACHE:
+        return
+    try:
+        r = requests.get(f"https://virustotal.com{sha256}", headers={"x-apikey": VT_API_KEY}, timeout=5)
+        if r.status_code == 200:
+            stats = r.json()["data"]["attributes"]["last_analysis_stats"]
+            malicious = stats.get("malicious", 0)
+            VT_CACHE[sha256] = malicious
+            if malicious >= 3:
+                c = sqlite3.connect(DB)
+                c.execute("INSERT INTO rules (rtype, pat, desc, mitre, sev, kill) VALUES (?,?,?,?,?,?)",
+                          ("sha256", sha256, f"VirusTotal Malware ({malicious} motores): {proc_name}", "T1204.002 - Malicious File", 100, 1))
+                c.commit(); c.close()
+                if pid: CMDS.setdefault(host_id, []).append({"action": "kill", "target": str(pid)})
+    except Exception:
+        pass
 
 @app.get("/", response_class=HTMLResponse)
 def index(req: Request, user: str = Depends(check_web)):
@@ -60,28 +83,62 @@ def health(user: str = Depends(check_web)):
     return {"events_count": cnt, "hosts": HOSTS}
 
 @app.post("/events")
-def post_event(ev: Event, authorization: str | None = Header(default=None)):
+def post_event(ev: Event, bg: BackgroundTasks, authorization: str | None = Header(default=None)):
     check_token(authorization)
     ts = datetime.now(timezone.utc).isoformat()
-    HOSTS[ev.host_id] = {"last_seen": ts, "ip": ev.data.get("host_ip", "N/A"), "isolated": HOSTS.get(ev.host_id, {}).get("isolated", False)}
-    alert = ""
+    h_info = HOSTS.setdefault(ev.host_id, {"ip": "N/A", "isolated": False, "risk_score": 0, "tamper": True})
+    h_info["last_seen"] = ts
+    if ev.data.get("host_ip"): h_info["ip"] = ev.data["host_ip"]
+
+    alert, mitre, sev = "", "", 0
     c = sqlite3.connect(DB)
+
     if ev.event_type == "process":
-        name, cmd, sha = (ev.data.get("name") or "").lower(), (ev.data.get("cmdline") or "").lower(), (ev.data.get("sha256") or "").lower()
-        for rt, pat, desc, kill in c.execute("SELECT rtype, pat, desc, kill FROM rules"):
+        name = (ev.data.get("name") or "").lower()
+        cmd = (ev.data.get("cmdline") or "").lower()
+        sha = (ev.data.get("sha256") or "").lower()
+        env = (ev.data.get("env") or "").lower()
+        exe = (ev.data.get("exe") or "").lower()
+        pid = ev.data.get("pid")
+
+        for rt, pat, desc, m_tag, s_val, kill in c.execute("SELECT rtype, pat, desc, mitre, sev, kill FROM rules"):
             p = pat.lower()
-            if (rt == "proc_name" and name == p) or (rt == "cmdline" and p in cmd) or (rt == "sha256" and sha == p):
+            matched = (
+                (rt == "proc_name" and name == p) or
+                (rt == "cmdline" and p in cmd) or
+                (rt == "sha256" and sha == p) or
+                (rt == "env" and p in env) or
+                (rt == "path_prefix" and exe.startswith(p))
+            )
+            if matched:
                 alert = f"{desc} {'[AUTO-KILL]' if kill else ''}"
-                if kill and ev.data.get("pid"): CMDS.setdefault(ev.host_id, []).append({"action": "kill", "target": str(ev.data["pid"])})
+                mitre, sev = m_tag, s_val
+                if kill and pid: CMDS.setdefault(ev.host_id, []).append({"action": "kill", "target": str(pid)})
                 break
+
+        if sha and sha != "N/A" and VT_API_KEY:
+            bg.add_task(check_virustotal, sha, ev.host_id, pid, name)
+
     elif ev.event_type == "connection" and ev.data.get("remote_port") in {4444, 1337, 9001}:
-        alert = f"Puerto C2 sospechoso: {ev.data.get('remote_ip')}:{ev.data.get('remote_port')}"
+        alert = f"Conexión C2 detectada: {ev.data.get('remote_ip')}:{ev.data.get('remote_port')}"
+        mitre, sev = "T1071 - Application Layer Protocol", 85
+
+    elif ev.event_type == "tamper_alert":
+        alert = f"Intento de Sabotaje al Sensor: {ev.data.get('detail')}"
+        mitre, sev = "T1562.001 - Impair Defenses", 100
     elif ev.event_type == "file_change":
-        alert = f"Archivo crítico alterado: {ev.data.get('file')}"
+        alert = f"Integridad comprometida: {ev.data.get('file')}"
+        mitre, sev = "T1098 - Account Manipulation", 80
+
     elif ev.event_type == "rtr_output":
         c.execute("INSERT INTO rtr (host, cmd, out, ts) VALUES (?,?,?,?)", (ev.host_id, ev.data.get("command"), ev.data.get("output"), ts))
+
+    if sev > 0:
+        h_info["risk_score"] = min(100, h_info.get("risk_score", 0) + int(sev * 0.4))
+
     if ev.event_type not in {"heartbeat", "rtr_output"}:
-        c.execute("INSERT INTO events (host, type, ts, data, alert) VALUES (?,?,?,?,?)", (ev.host_id, ev.event_type, ts, json.dumps(ev.data), alert))
+        c.execute("INSERT INTO events (host, type, ts, data, alert, mitre, severity) VALUES (?,?,?,?,?,?,?)",
+                  (ev.host_id, ev.event_type, ts, json.dumps(ev.data), alert, mitre, sev))
     c.commit(); c.close()
     return {"ok": True}
 
@@ -89,33 +146,39 @@ def post_event(ev: Event, authorization: str | None = Header(default=None)):
 def add_cmd(req: CmdReq, authorization: str | None = Header(default=None)):
     check_token(authorization)
     if req.action == "isolate" and req.host_id in HOSTS: HOSTS[req.host_id]["isolated"] = True
-    elif req.action == "unisolate" and req.host_id in HOSTS: HOSTS[req.host_id]["isolated"] = False
+    elif req.action == "disable_tamper" and req.host_id in HOSTS:
+        HOSTS[req.host_id]["tamper"] = False
+    elif req.action == "enable_tamper" and req.host_id in HOSTS:
+        HOSTS[req.host_id]["tamper"] = True
+    elif req.action == "unisolate" and req.host_id in HOSTS:
+        HOSTS[req.host_id]["isolated"] = False
+        HOSTS[req.host_id]["risk_score"] = 0
     CMDS.setdefault(req.host_id, []).append({"action": req.action, "target": req.target})
     return {"ok": True}
 
 @app.get("/commands/{host_id}")
 def get_cmds(host_id: str, authorization: str | None = Header(default=None)):
     check_token(authorization)
-    HOSTS.setdefault(host_id, {})["last_seen"] = datetime.now(timezone.utc).isoformat()
+    HOSTS.setdefault(host_id, {"risk_score": 0})["last_seen"] = datetime.now(timezone.utc).isoformat()
     return {"commands": CMDS.pop(host_id, [])}
 
 @app.get("/alerts")
 def alerts(user: str = Depends(check_web)):
     c = sqlite3.connect(DB)
-    rows = c.execute("SELECT host, type, ts, data, alert FROM events WHERE alert != '' ORDER BY id DESC LIMIT 40").fetchall(); c.close()
-    return [{"host_id": r[0], "event_type": r[1], "timestamp": r[2], "data": json.loads(r[3]), "alert_msg": r[4]} for r in rows]
+    rows = c.execute("SELECT host, type, ts, data, alert, mitre, severity FROM events WHERE alert != '' ORDER BY id DESC LIMIT 40").fetchall(); c.close()
+    return [{"host_id": r[0], "event_type": r[1], "timestamp": r[2], "data": json.loads(r[3]), "alert_msg": r[4], "mitre": r[5], "severity": r[6]} for r in rows]
 
 @app.get("/rules")
 def get_rules(user: str = Depends(check_web)):
     c = sqlite3.connect(DB)
-    rows = c.execute("SELECT id, rtype, pat, desc, kill FROM rules ORDER BY id DESC").fetchall(); c.close()
-    return [{"id": r[0], "rule_type": r[1], "pattern": r[2], "description": r[3], "auto_kill": bool(r[4])} for r in rows]
+    rows = c.execute("SELECT id, rtype, pat, desc, mitre, sev, kill FROM rules ORDER BY id DESC").fetchall(); c.close()
+    return [{"id": r[0], "rule_type": r[1], "pattern": r[2], "description": r[3], "mitre": r[4], "severity": r[5], "auto_kill": bool(r[6])} for r in rows]
 
 @app.post("/rules")
 def post_rule(r: RuleReq, authorization: str | None = Header(default=None)):
     check_token(authorization)
     c = sqlite3.connect(DB)
-    c.execute("INSERT INTO rules (rtype, pat, desc, kill) VALUES (?,?,?,?)", (r.rule_type, r.pattern, r.description, int(r.auto_kill)))
+    c.execute("INSERT INTO rules (rtype, pat, desc, mitre, sev, kill) VALUES (?,?,?,?,?,?)", (r.rule_type, r.pattern, r.description, r.mitre, r.severity, int(r.auto_kill)))
     c.commit(); c.close()
     return {"ok": True}
 
@@ -130,37 +193,3 @@ def get_rtr(host_id: str, user: str = Depends(check_web)):
     c = sqlite3.connect(DB)
     rows = c.execute("SELECT cmd, out, ts FROM rtr WHERE host=? ORDER BY id DESC LIMIT 15", (host_id,)).fetchall(); c.close()
     return [{"command": r[0], "output": r[1], "timestamp": r[2]} for r in rows]
-
-@app.get("/agent/sensor.py", response_class=PlainTextResponse)
-def download_sensor():
-    with open("agent/sensor.py", "r") as f:
-        return f.read()
-
-@app.get("/install.sh", response_class=PlainTextResponse)
-def install_script(req: Request):
-    srv_url = f"https://{req.headers.get('host')}"
-    return f"""#!/bin/bash
-set -e
-echo "[*] Instalando Centinela EDR Sensor..."
-mkdir -p /opt/centinela_edr
-python3 -m venv /opt/centinela_edr/.venv
-/opt/centinela_edr/.venv/bin/pip install -q psutil requests
-curl -sk "{srv_url}/agent/sensor.py" -o /opt/centinela_edr/sensor.py
-cat << 'UNIT' > /etc/systemd/system/centinela-sensor.service
-[Unit]
-Description=Centinela EDR Sensor
-After=network.target
-[Service]
-Type=simple
-User=root
-Environment="CENTINELA_SERVER={srv_url}"
-ExecStart=/opt/centinela_edr/.venv/bin/python /opt/centinela_edr/sensor.py
-Restart=always
-RestartSec=3
-[Install]
-WantedBy=multi-user.target
-UNIT
-systemctl daemon-reload
-systemctl enable --now centinela-sensor.service
-echo "[+] Sensor instalado y reportando a {srv_url}"
-"""
