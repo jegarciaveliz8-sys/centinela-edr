@@ -4,6 +4,7 @@
 #include <bpf/bpf_core_read.h>
 #include <bpf/bpf_endian.h>
 #include "folder_guard.bpf.h"
+#include "tamper_files.bpf.h"
 
 char LICENSE[] SEC("license") = "GPL";
 
