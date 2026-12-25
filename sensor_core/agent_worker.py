@@ -9,9 +9,11 @@ import subprocess
 import time
 import urllib.request
 from pathlib import Path
+from sensor_core.folder_sync import apply_folder_rules
 from sensor_core.identity_collector import collect_running_containers, collect_ssh_events
 
 HOST_ID = socket.gethostname()
+HOST_GROUP = os.getenv("CENTINELA_HOST_GROUP", "default")
 BASE_URL = os.getenv("CENTINELA_BASE_URL", "https://centinela-server:8443")
 SERVER_IP = os.getenv("CENTINELA_SERVER_IP", "127.0.0.1")
 SPOOL_DIR = Path(os.getenv("CENTINELA_SPOOL_DIR", "/var/lib/centinela/spool"))
@@ -20,14 +22,20 @@ API_PASS = os.getenv("CENTINELA_PASS", "")
 SAFE_BINS = {"ps", "ss", "ls", "cat", "sha256sum", "uname", "id", "kill", "quarantine"}
 TELEMETRY_INTERVAL_SEC = 60.0
 _LAST_SYNC = 0.0
+_APPLIED_FOLDERS: dict[str, str] = {}
 
 def _get_ssl_context() -> ssl.SSLContext:
-    ctx = ssl.create_default_context(cafile=os.getenv("CENTINELA_CA_FILE", "pki/ca.crt"))
-    ctx.load_cert_chain(
-        certfile=os.getenv("CENTINELA_CERT_FILE", "pki/agent-01.crt"),
-        keyfile=os.getenv("CENTINELA_KEY_FILE", "pki/agent-01.key"),
-    )
-    return ctx
+    disable_mtls = os.getenv("CENTINELA_DISABLE_MTLS", "0") == "1"
+    ca_file = os.getenv("CENTINELA_CA_FILE", "pki/ca.crt")
+    cert_file = os.getenv("CENTINELA_CERT_FILE", "pki/agent-01.crt")
+    key_file = os.getenv("CENTINELA_KEY_FILE", "pki/agent-01.key")
+
+    if not disable_mtls and os.path.exists(ca_file):
+        ctx = ssl.create_default_context(cafile=ca_file)
+        if os.path.exists(cert_file) and os.path.exists(key_file):
+            ctx.load_cert_chain(certfile=cert_file, keyfile=key_file)
+        return ctx
+    return ssl.create_default_context()
 
 def _auth_headers(has_body: bool) -> dict[str, str]:
     headers: dict[str, str] = {}
@@ -73,6 +81,12 @@ def sync_identity_and_containers() -> dict:
         _req("/api/identity/containers", {"host_id": HOST_ID, "containers": containers})
     return {"ssh": len(ssh_events), "containers": len(containers)}
 
+def sync_folder_policies() -> dict[str, str]:
+    global _APPLIED_FOLDERS
+    resp = _req(f"/api/policies/folders/{HOST_GROUP}")
+    _APPLIED_FOLDERS = apply_folder_rules(resp.get("folders", []), _APPLIED_FOLDERS)
+    return _APPLIED_FOLDERS
+
 def loop_once() -> None:
     global _LAST_SYNC
     spool_count = len(list(SPOOL_DIR.glob("batch_*.json"))) if SPOOL_DIR.exists() else 0
@@ -84,6 +98,7 @@ def loop_once() -> None:
     now = time.monotonic()
     if (now - _LAST_SYNC) >= TELEMETRY_INTERVAL_SEC:
         sync_identity_and_containers()
+        sync_folder_policies()
         _LAST_SYNC = now
     polled = _req(f"/api/rtr/poll/{HOST_ID}")
     for item in polled.get("commands", []):
