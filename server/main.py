@@ -215,3 +215,6 @@ app.include_router(identity_router)
 
 from server.correlator.feedback import router as soc_feedback_router
 app.include_router(soc_feedback_router)
+
+from server.correlator.soc_ops import router as soc_ops_router
+app.include_router(soc_ops_router)
