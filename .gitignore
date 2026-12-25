@@ -9,3 +9,14 @@ __pycache__/
 *.sqlite3
 *.log
 node_modules/
+
+# PKI local y certificados
+pki/
+*.csr
+*.srl
+
+# Artefactos generados eBPF CO-RE
+sensor_core/bpf/vmlinux.h
+sensor_core/bpf/*.bpf.o
+sensor_core/src/*.skel.h
+sensor_core/centinela-sensor

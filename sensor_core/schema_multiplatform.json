@@ -1,0 +1,9 @@
+{
+  "schema_version": "1.0",
+  "platforms": {
+    "linux": "eBPF CO-RE + BPF LSM (sensor_core/centinela-sensor)",
+    "windows": "ETW Microsoft-Windows-Threat-Intelligence + Minifilter -> POST /api/ingest",
+    "macos": "Endpoint Security Framework (es_new_client) -> POST /api/ingest"
+  },
+  "required_fields": ["ts_ns", "process_guid", "parent_guid", "pid", "ppid", "uid", "kind", "comm", "path", "sha256"]
+}

@@ -1,19 +1,21 @@
 import json, os, secrets, sqlite3, requests
 from datetime import datetime, timezone
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
+from server.ingest.router import router as ingest_router
 
 app = FastAPI()
+app.include_router(ingest_router)
 security = HTTPBasic()
 templates = Jinja2Templates(directory="server/templates")
 
-TOKEN = os.getenv("CENTINELA_TOKEN", "token-lab-cambia-esto")
+TOKEN = os.getenv("CENTINELA_TOKEN") or secrets.token_urlsafe(32)
 WEB_USER = os.getenv("CENTINELA_USER", "admin")
-WEB_PASS = os.getenv("CENTINELA_PASS", "Centinela2026!")
-VT_API_KEY = os.getenv("VT_API_KEY", "")  # Opcional: Pon tu API Key gratuita de VirusTotal
+WEB_PASS = os.getenv("CENTINELA_PASS") or secrets.token_urlsafe(16)
+VT_API_KEY = os.getenv("VT_API_KEY", "")
 DB = "centinela.db"
 
 CMDS, HOSTS, VT_CACHE = {}, {}, {}
@@ -58,7 +60,7 @@ def check_virustotal(sha256: str, host_id: str, pid: int, proc_name: str):
     if not VT_API_KEY or not sha256 or sha256 == "N/A" or sha256 in VT_CACHE:
         return
     try:
-        r = requests.get(f"https://virustotal.com{sha256}", headers={"x-apikey": VT_API_KEY}, timeout=5)
+        r = requests.get(f"https://www.virustotal.com/api/v3/files/{sha256}", headers={"x-apikey": VT_API_KEY}, timeout=5)
         if r.status_code == 200:
             stats = r.json()["data"]["attributes"]["last_analysis_stats"]
             malicious = stats.get("malicious", 0)
@@ -193,3 +195,13 @@ def get_rtr(host_id: str, user: str = Depends(check_web)):
     c = sqlite3.connect(DB)
     rows = c.execute("SELECT cmd, out, ts FROM rtr WHERE host=? ORDER BY id DESC LIMIT 15", (host_id,)).fetchall(); c.close()
     return [{"command": r[0], "output": r[1], "timestamp": r[2]} for r in rows]
+
+from server.rtr.router import router as rtr_router
+from server.modules.platform import router as platform_router
+app.include_router(rtr_router)
+app.include_router(platform_router)
+
+from server.modules.enrollment import router as enroll_router
+from server.modules.spotlight import router as spotlight_router
+app.include_router(enroll_router)
+app.include_router(spotlight_router)
