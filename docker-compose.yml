@@ -1,0 +1,10 @@
+services:
+  centinela-server:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - CENTINELA_USER=admin
+      - CENTINELA_PASS=Centinela2026!
+      - CENTINELA_TOKEN=token-lab-cambia-esto
+    restart: always

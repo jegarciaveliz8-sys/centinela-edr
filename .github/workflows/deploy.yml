@@ -1,0 +1,16 @@
+name: Centinela EDR CI/CD
+on:
+  push:
+    branches: [ "main" ]
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validar sintaxis Python
+        run: python3 -m py_compile server/main.py agent/sensor.py
+      - name: Construir imagen Docker
+        run: docker build -t centinela-edr:latest .
+      - name: Disparar despliegue en Nube (Webhook)
+        if: ${{ secrets.DEPLOY_WEBHOOK_URL != '' }}
+        run: curl -fsS -X POST "${{ secrets.DEPLOY_WEBHOOK_URL }}"
