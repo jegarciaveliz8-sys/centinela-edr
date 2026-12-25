@@ -10,3 +10,8 @@ Plataforma modular de Endpoint Detection & Response (EDR) para Linux construida 
 - **Transporte mTLS y Enrollment (`server/modules/enrollment.py`):** CA raíz propia (`--ssl-cert-reqs 2`), cola offline en disco (`/var/lib/centinela/spool`) e inscripción con tokens de un solo uso.
 - **Threat Graph, IOAs y Threat Intel (`server/ingest/`, `server/correlator/`):** Correlación en ventana de 120 s (incluyendo `T1505.003`), linaje por `process_guid`, caché persistente de VirusTotal v3 (24 h), firmas YARA (`rules/centinela.yar`) y playbooks SOAR.
 - **RTR, Cuarentena y Plataforma (`server/rtr/`, `server/modules/`, `deploy/`):** Lista blanca de comandos con bitácora SQLite, aislamiento con tabla dedicada `nftables` (`deploy/quarantine.sh`), escaneo de paquetes vía OSV (`spotlight.py`) y política de anillos (`deploy/release_rings.json`).
+
+## Inicio rápido
+```bash
+./deploy/start_lab.sh
+```

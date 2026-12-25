@@ -49,6 +49,7 @@ jobs:
         run: |
           python3 -m json.tool sensor_core/schema_multiplatform.json > /dev/null
           bash -n deploy/quarantine.sh
+          bash -n deploy/start_lab.sh
           if git ls-files | grep -E '(^pki/|\.(key|pem|csr|srl|db|sqlite3|env)$)'; then
             echo "ERROR: Hay secretos, PKI o bases locales rastreadas en Git"
             exit 1
