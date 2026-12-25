@@ -212,3 +212,6 @@ def graph_view(req: Request, user: str = Depends(check_web)):
 
 from server.modules.identity_cloud import router as identity_router
 app.include_router(identity_router)
+
+from server.correlator.feedback import router as soc_feedback_router
+app.include_router(soc_feedback_router)
