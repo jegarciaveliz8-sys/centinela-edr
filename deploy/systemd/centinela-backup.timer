@@ -1,0 +1,9 @@
+[Unit]
+Description=Ejecucion diaria de respaldo local de Centinela EDR
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target

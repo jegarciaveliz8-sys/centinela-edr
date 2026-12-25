@@ -1,0 +1,9 @@
+[Unit]
+Description=Centinela EDR Respaldo Diario desde Render hacia disco local
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/centinela/agent.env
+ExecStart=/bin/bash -ec 'OUT=/var/backups/centinela/centinela-$(date +%%F).db; curl -fsSL --max-time 60 -u "${CENTINELA_USER}:${CENTINELA_PASS}" "${CENTINELA_BASE_URL}/api/ops/storage/backup" -o "${OUT}.tmp"; mv "${OUT}.tmp" "${OUT}"; find /var/backups/centinela -name "centinela-*.db" -mtime +14 -delete'

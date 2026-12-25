@@ -107,3 +107,31 @@ def start_background_sync() -> None:
 @router.get("/storage")
 def storage_status(_admin: str = Depends(require_admin)) -> dict:
     return dict(_STATUS)
+
+@router.get("/storage/backup")
+def download_snapshot_backup(_admin: str = Depends(require_admin)):
+    import sqlite3
+    import tempfile
+    from fastapi.responses import Response
+
+    if not os.path.exists(DB_PATH):
+        return Response(content=b"", status_code=404)
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
+        out_path = tmp.name
+    try:
+        src = sqlite3.connect(DB_PATH, timeout=5.0)
+        dst = sqlite3.connect(out_path)
+        try:
+            src.backup(dst, pages=250, sleep=0.02)
+        finally:
+            dst.close()
+            src.close()
+        raw = open(out_path, "rb").read()
+        return Response(
+            content=raw,
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": 'attachment; filename="centinela-backup.db"'},
+        )
+    finally:
+        if os.path.exists(out_path):
+            os.remove(out_path)
