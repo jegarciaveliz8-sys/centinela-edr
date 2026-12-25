@@ -205,3 +205,7 @@ from server.modules.enrollment import router as enroll_router
 from server.modules.spotlight import router as spotlight_router
 app.include_router(enroll_router)
 app.include_router(spotlight_router)
+
+@app.get("/graph", response_class=HTMLResponse)
+def graph_view(req: Request, user: str = Depends(check_web)):
+    return templates.TemplateResponse(request=req, name="graph.html")

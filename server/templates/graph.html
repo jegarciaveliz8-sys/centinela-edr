@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>Centinela EDR — Threat Graph & RTR</title>
+  <style>
+    body { font-family: ui-monospace, monospace; background: #0d1117; color: #e6edf3; margin: 24px; }
+    h1 { font-size: 18px; color: #58a6ff; }
+    .bar { display: flex; gap: 8px; margin-bottom: 16px; }
+    input, button { background: #161b22; color: #e6edf3; border: 1px solid #30363d; padding: 8px; border-radius: 6px; }
+    button { cursor: pointer; background: #1f6feb; border-color: #388bfd; }
+    .card { background: #161b22; border: 1px solid #30363d; border-radius: 6px; padding: 12px; margin-bottom: 10px; }
+    .node { border-left: 3px solid #3fb950; padding-left: 10px; margin: 8px 0; }
+  </style>
+</head>
+<body>
+  <h1>CENTINELA EDR — Threat Graph (Linaje por process_guid)</h1>
+  <div class="bar">
+    <input id="host" placeholder="host_id" size="24">
+    <input id="guid" placeholder="process_guid (SHA-256)" size="52">
+    <button onclick="loadGraph()">Cargar árbol</button>
+    <button onclick="loadAlerts()">Últimas alertas IOA</button>
+  </div>
+  <div id="out"></div>
+  <script>
+    async function loadAlerts() {
+      const r = await fetch('/api/ingest/alerts?limit=20');
+      const d = await r.json();
+      document.getElementById('out').innerHTML = d.alerts.map(a => `
+        <div class="card">
+          <strong>[${a.severity}] ${a.technique} · ${a.rule}</strong><br>
+          Host: ${a.host_id} | GUID: ${a.process_guid || 'N/A'}<br>${a.detail}
+        </div>`).join('') || '<div class="card">Sin alertas registradas.</div>';
+    }
+    async function loadGraph() {
+      const h = encodeURIComponent(document.getElementById('host').value.trim());
+      const g = encodeURIComponent(document.getElementById('guid').value.trim());
+      const r = await fetch(`/api/graph/${h}/${g}`);
+      const d = await r.json();
+      document.getElementById('out').innerHTML = d.nodes.map(n => `
+        <div class="node">
+          PID ${n[2]} (PPID ${n[3]}) · <strong>${n[4]}</strong> -> ${n[5] || '-'}<br>
+          Red: ${n[6]}:${n[7]} | SHA256: ${n[8] || 'N/A'}
+        </div>`).join('') || '<div class="card">Sin nodos para ese GUID.</div>';
+    }
+    loadAlerts();
+  </script>
+</body>
+</html>
