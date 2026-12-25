@@ -16,7 +16,7 @@ TOKEN = os.getenv("CENTINELA_TOKEN") or secrets.token_urlsafe(32)
 WEB_USER = os.getenv("CENTINELA_USER", "admin")
 WEB_PASS = os.getenv("CENTINELA_PASS") or secrets.token_urlsafe(16)
 VT_API_KEY = os.getenv("VT_API_KEY", "")
-DB = "centinela.db"
+DB = os.getenv("CENTINELA_DB", "centinela.db")
 
 CMDS, HOSTS, VT_CACHE = {}, {}, {}
 
