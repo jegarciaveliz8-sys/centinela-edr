@@ -3,6 +3,7 @@
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
 #include <bpf/bpf_endian.h>
+#include "folder_guard.bpf.h"
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -170,6 +171,17 @@ int tp_finit_module(struct trace_event_raw_sys_enter *ctx) {
 
 SEC("lsm/bprm_check_security")
 int BPF_PROG(lsm_block_mem_exec, struct linux_binprm *bprm) {
+        __u8 folder_mode = check_blocked_filename(BPF_CORE_READ(bprm, filename));
+    if (folder_mode > 0) {
+        struct event *fe = bpf_ringbuf_reserve(&events, sizeof(*fe), 0);
+        if (fe) {
+            fill_common(fe, 3);
+            bpf_probe_read_kernel_str(fe->path, sizeof(fe->path), BPF_CORE_READ(bprm, filename));
+            bpf_ringbuf_submit(fe, 0);
+        }
+        if (folder_mode == 2)
+            return -1;
+    }
     const char *fn = BPF_CORE_READ(bprm, filename);
     char buf[16] = {};
     bpf_probe_read_kernel_str(buf, sizeof(buf), fn);
