@@ -273,3 +273,7 @@ app.include_router(policies_router)
 app.include_router(fim_router)
 app.include_router(hunts_router)
 app.include_router(reporting_router)
+
+from server.pg_sync import router as pg_sync_router, start_background_sync
+app.include_router(pg_sync_router)
+start_background_sync()
