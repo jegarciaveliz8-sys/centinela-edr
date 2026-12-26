@@ -9,7 +9,7 @@ from server.ingest.router import router as ingest_router
 
 app = FastAPI()
 app.include_router(ingest_router)
-security = HTTPBasic()
+security = HTTPBasic(auto_error=False)
 templates = Jinja2Templates(directory="server/templates")
 
 TOKEN = os.getenv("CENTINELA_TOKEN") or secrets.token_urlsafe(32)
@@ -48,10 +48,27 @@ class CmdReq(BaseModel):
 class RuleReq(BaseModel):
     rule_type: str; pattern: str; description: str; mitre: str = "T1059"; severity: int = 50; auto_kill: bool = False
 
-def check_web(creds: HTTPBasicCredentials = Depends(security)):
-    if not (secrets.compare_digest(creds.username, WEB_USER) and secrets.compare_digest(creds.password, WEB_PASS)):
-        raise HTTPException(status_code=401, headers={"WWW-Authenticate": "Basic"})
-    return creds.username
+def check_web(
+    req: Request,
+    creds: HTTPBasicCredentials | None = Depends(security),
+):
+    from server.auth import (
+        SESSION_COOKIE_NAME,
+        verify_credentials,
+        verify_session_token,
+    )
+
+    cookie_user = verify_session_token(req.cookies.get(SESSION_COOKIE_NAME))
+    if cookie_user:
+        return cookie_user
+
+    if creds and verify_credentials(creds.username, creds.password):
+        return creds.username
+
+    accept = req.headers.get("accept", "")
+    is_html_nav = req.method == "GET" and "text/html" in accept and not req.url.path.startswith("/api/")
+    headers = {} if is_html_nav else {"WWW-Authenticate": "Basic"}
+    raise HTTPException(status_code=401, headers=headers)
 
 def check_token(h: str | None):
     if h != f"Bearer {TOKEN}": raise HTTPException(401)
@@ -75,7 +92,10 @@ def check_virustotal(sha256: str, host_id: str, pid: int, proc_name: str):
         pass
 
 @app.get("/", response_class=HTMLResponse)
-def index(req: Request, user: str = Depends(check_web)):
+def index(req: Request):
+    from server.auth import SESSION_COOKIE_NAME, verify_session_token
+    if not verify_session_token(req.cookies.get(SESSION_COOKIE_NAME)):
+        return HTMLResponse(LOGIN_HTML)
     return templates.TemplateResponse(request=req, name="index.html")
 
 @app.get("/health")
@@ -232,7 +252,11 @@ app.include_router(enroll_router)
 app.include_router(spotlight_router)
 
 @app.get("/graph", response_class=HTMLResponse)
-def graph_view(req: Request, user: str = Depends(check_web)):
+def graph_view(req: Request):
+    from fastapi.responses import RedirectResponse
+    from server.auth import SESSION_COOKIE_NAME, verify_session_token
+    if not verify_session_token(req.cookies.get(SESSION_COOKIE_NAME)):
+        return RedirectResponse(url="/", status_code=303)
     return templates.TemplateResponse(request=req, name="graph.html")
 
 from server.modules.identity_cloud import router as identity_router
@@ -277,3 +301,77 @@ app.include_router(reporting_router)
 from server.pg_sync import router as pg_sync_router, start_background_sync
 app.include_router(pg_sync_router)
 start_background_sync()
+
+LOGIN_HTML = """<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Centinela EDR — Acceso</title>
+  <style>
+    body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1020;color:#e5e7eb;font-family:system-ui,sans-serif}
+    form{width:min(92vw,360px);padding:24px;border-radius:12px;background:#111827;border:1px solid #1f2937}
+    h1{font-size:1.15rem;margin:0 0 16px}
+    label{display:block;font-size:.85rem;margin:12px 0 4px;color:#9ca3af}
+    input{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid #374151;background:#0f172a;color:#f9fafb;font-size:1rem}
+    button{width:100%;margin-top:18px;padding:11px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-weight:600;font-size:1rem;cursor:pointer}
+  </style>
+</head>
+<body>
+  <form method="post" action="/auth/login">
+    <h1>Centinela EDR</h1>
+    <label for="u">Usuario</label>
+    <input id="u" name="username" autocomplete="username" required>
+    <label for="p">Contraseña</label>
+    <input id="p" name="password" type="password" autocomplete="current-password" required>
+    <button type="submit">Entrar</button>
+  </form>
+</body>
+</html>"""
+
+@app.post("/auth/login")
+async def auth_login(req: Request):
+    from fastapi.responses import JSONResponse, RedirectResponse
+    from server.auth import (
+        SESSION_COOKIE_NAME,
+        SESSION_TTL_SECONDS,
+        create_session_token,
+        verify_credentials,
+    )
+
+    content_type = req.headers.get("content-type", "")
+    is_json = content_type.startswith("application/json")
+    if is_json:
+        body = await req.json()
+        username = str(body.get("username", ""))
+        password = str(body.get("password", ""))
+    else:
+        form = await req.form()
+        username = str(form.get("username", ""))
+        password = str(form.get("password", ""))
+
+    if not verify_credentials(username, password):
+        return JSONResponse({"detail": "Invalid credentials"}, status_code=401)
+
+    token = create_session_token(username)
+    is_https = req.url.scheme == "https" or req.headers.get("x-forwarded-proto") == "https"
+    resp = JSONResponse({"ok": True, "user": username}) if is_json else RedirectResponse(url="/", status_code=303)
+    resp.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        secure=is_https,
+        samesite="lax",
+        path="/",
+    )
+    return resp
+
+@app.post("/auth/logout")
+def auth_logout():
+    from fastapi.responses import RedirectResponse
+    from server.auth import SESSION_COOKIE_NAME
+    resp = RedirectResponse(url="/", status_code=303)
+    resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return resp
+
