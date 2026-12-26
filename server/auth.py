@@ -77,7 +77,11 @@ def require_admin(
     if creds and verify_credentials(creds.username, creds.password):
         return creds.username
 
-    accept = request.headers.get("accept", "")
-    is_html_nav = request.method == "GET" and "text/html" in accept and not request.url.path.startswith("/api/")
-    headers = {} if is_html_nav else {"WWW-Authenticate": "Basic"}
+    is_browser = (
+        "sec-fetch-mode" in request.headers
+        or "text/html" in request.headers.get("accept", "")
+        or bool(request.cookies)
+    )
+    has_basic_header = request.headers.get("authorization", "").lower().startswith("basic ")
+    headers = {"WWW-Authenticate": "Basic"} if (has_basic_header or not is_browser) else {}
     raise HTTPException(status_code=401, headers=headers)
