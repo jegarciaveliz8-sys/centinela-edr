@@ -346,9 +346,11 @@ async def auth_login(req: Request):
         username = str(body.get("username", ""))
         password = str(body.get("password", ""))
     else:
-        form = await req.form()
-        username = str(form.get("username", ""))
-        password = str(form.get("password", ""))
+        from urllib.parse import parse_qs
+        raw_body = (await req.body()).decode("utf-8", errors="replace")
+        parsed = parse_qs(raw_body, keep_blank_values=True)
+        username = parsed.get("username", [""])[0]
+        password = parsed.get("password", [""])[0]
 
     if not verify_credentials(username, password):
         return JSONResponse({"detail": "Invalid credentials"}, status_code=401)
