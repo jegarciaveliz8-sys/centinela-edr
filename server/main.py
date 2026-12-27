@@ -394,7 +394,11 @@ async def auth_login(req: Request):
         password = parsed.get("password", [""])[0]
 
     if not verify_credentials(username, password):
-        print(f"[AUTH_FAIL] ct={content_type!r} user={username!r} pw_len={len(password)}")
+        import hashlib
+        from server.auth import WEB_PASS
+        h_in = hashlib.sha256(password.encode("utf-8")).hexdigest()[:8]
+        h_ok = hashlib.sha256(WEB_PASS.encode("utf-8")).hexdigest()[:8]
+        print(f"[AUTH_FAIL] len_in={len(password)} len_ok={len(WEB_PASS)} h_in={h_in} h_ok={h_ok}")
         return JSONResponse({"detail": "Invalid credentials"}, status_code=401)
 
     token = create_session_token(username)
