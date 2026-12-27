@@ -337,20 +337,19 @@ LOGIN_HTML = """<!doctype html>
 </div>
   </form>
   <script>
+    const tgl = document.getElementById("toggle-pw");
+    if (tgl) {
+      tgl.addEventListener("click", () => {
+        const inp = document.getElementById("p");
+        const show = inp.type === "password";
+        inp.type = show ? "text" : "password";
+        tgl.textContent = show ? "Ocultar" : "Ver";
+      });
+    }
     document.getElementById("login-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const err = document.getElementById("err");
       err.style.display = "none";
-  const tgl = document.getElementById("toggle-pw");
-  if (tgl && !tgl.dataset.bound) {
-    tgl.dataset.bound = "1";
-    tgl.addEventListener("click", () => {
-      const inp = document.getElementById("p");
-      const show = inp.type === "password";
-      inp.type = show ? "text" : "password";
-      tgl.textContent = show ? "Ocultar" : "Ver";
-    });
-  }
       const u = document.getElementById("u").value.trim();
       const p = document.getElementById("p").value.trim();
       const res = await fetch("/auth/login", {
