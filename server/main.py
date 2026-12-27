@@ -331,15 +331,28 @@ LOGIN_HTML = """<!doctype html>
     <input id="u" name="username" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" required>
     <label for="p">Contraseña</label>
     <input id="p" name="password" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" required>
-    <button type="submit">Entrar</button>
+    <div style="display:flex;gap:8px;margin-top:14px">
+  <button type="button" id="toggle-pw" style="margin-top:0;width:auto;padding:11px 12px;background:#374151">Ver</button>
+  <button type="submit" style="margin-top:0;flex:1">Entrar</button>
+</div>
   </form>
   <script>
     document.getElementById("login-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const err = document.getElementById("err");
       err.style.display = "none";
+  const tgl = document.getElementById("toggle-pw");
+  if (tgl && !tgl.dataset.bound) {
+    tgl.dataset.bound = "1";
+    tgl.addEventListener("click", () => {
+      const inp = document.getElementById("p");
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      tgl.textContent = show ? "Ocultar" : "Ver";
+    });
+  }
       const u = document.getElementById("u").value.trim();
-      const p = document.getElementById("p").value;
+      const p = document.getElementById("p").value.trim();
       const res = await fetch("/auth/login", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
@@ -396,6 +409,7 @@ async def auth_login(req: Request):
         samesite="lax",
         path="/",
     )
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     return resp
 
 @app.post("/auth/logout")
