@@ -73,6 +73,15 @@ def check_web(
 def check_token(h: str | None):
     if h != f"Bearer {TOKEN}": raise HTTPException(401)
 
+def check_web_or_token(
+    req: Request,
+    authorization: str | None = Header(default=None),
+    creds: HTTPBasicCredentials | None = Depends(security),
+):
+    if authorization and TOKEN and authorization == f"Bearer {TOKEN}":
+        return "token"
+    return check_web(req, creds)
+
 def check_virustotal(sha256: str, host_id: str, pid: int, proc_name: str):
     if not VT_API_KEY or not sha256 or sha256 == "N/A" or sha256 in VT_CACHE:
         return
@@ -173,8 +182,7 @@ def post_event(ev: Event, bg: BackgroundTasks, authorization: str | None = Heade
     return {"ok": True}
 
 @app.post("/commands")
-def add_cmd(req: CmdReq, authorization: str | None = Header(default=None)):
-    check_token(authorization)
+def add_cmd(req: CmdReq, user: str = Depends(check_web_or_token)):
     if req.action == "isolate" and req.host_id in HOSTS: HOSTS[req.host_id]["isolated"] = True
     elif req.action == "disable_tamper" and req.host_id in HOSTS:
         HOSTS[req.host_id]["tamper"] = False
@@ -222,16 +230,14 @@ def get_rules(user: str = Depends(check_web)):
     return [{"id": r[0], "rule_type": r[1], "pattern": r[2], "description": r[3], "mitre": r[4], "severity": r[5], "auto_kill": bool(r[6])} for r in rows]
 
 @app.post("/rules")
-def post_rule(r: RuleReq, authorization: str | None = Header(default=None)):
-    check_token(authorization)
+def post_rule(r: RuleReq, user: str = Depends(check_web_or_token)):
     c = sqlite3.connect(DB)
     c.execute("INSERT INTO rules (rtype, pat, desc, mitre, sev, kill) VALUES (?,?,?,?,?,?)", (r.rule_type, r.pattern, r.description, r.mitre, r.severity, int(r.auto_kill)))
     c.commit(); c.close()
     return {"ok": True}
 
 @app.delete("/rules/{rid}")
-def del_rule(rid: int, authorization: str | None = Header(default=None)):
-    check_token(authorization)
+def del_rule(rid: int, user: str = Depends(check_web_or_token)):
     c = sqlite3.connect(DB); c.execute("DELETE FROM rules WHERE id=?", (rid,)); c.commit(); c.close()
     return {"ok": True}
 
