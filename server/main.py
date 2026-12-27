@@ -1,13 +1,19 @@
+from pathlib import Path
 import json, os, secrets, sqlite3, requests
 from datetime import datetime, timezone
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from server.ingest.router import router as ingest_router
 
 app = FastAPI()
+_static_dir = Path(__file__).resolve().parent / "static"
+if _static_dir.is_dir():
+    app.mount("/static", StaticFiles(directory=str(_static_dir)), name="static")
+
 app.include_router(ingest_router)
 security = HTTPBasic(auto_error=False)
 templates = Jinja2Templates(directory="server/templates")
