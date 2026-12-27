@@ -394,7 +394,6 @@ async def auth_login(req: Request):
         password = parsed.get("password", [""])[0]
 
     if not verify_credentials(username, password):
-        print(f"[AUTH_FAIL] ct={content_type!r} user={username!r} pw_len={len(password)}")
         return JSONResponse({"detail": "Invalid credentials"}, status_code=401)
 
     token = create_session_token(username)
