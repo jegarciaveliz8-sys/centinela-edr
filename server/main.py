@@ -398,10 +398,6 @@ async def auth_login(req: Request):
         from server.auth import WEB_PASS
         h_in = hashlib.sha256(password.encode("utf-8")).hexdigest()[:8]
         h_ok = hashlib.sha256(WEB_PASS.encode("utf-8")).hexdigest()[:8]
-        import hashlib
-        from server.auth import WEB_PASS
-        h_in = hashlib.sha256(password.encode("utf-8")).hexdigest()[:8]
-        h_ok = hashlib.sha256(WEB_PASS.encode("utf-8")).hexdigest()[:8]
         print(f"[AUTH_FAIL] len_in={len(password)} len_ok={len(WEB_PASS)} h_in={h_in} h_ok={h_ok}")
         return JSONResponse({"detail": "Invalid credentials"}, status_code=401)
 
