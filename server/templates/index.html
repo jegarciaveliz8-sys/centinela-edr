@@ -67,10 +67,15 @@ input,select{background:#0d1117;color:#c9d1d9;border:1px solid #30363d;padding:7
   <table><thead><tr><th>Tipo</th><th>Patrón</th><th>MITRE</th><th>Descripción</th><th>Modo</th><th>X</th></tr></thead><tbody id="tr"></tbody></table>
 </div>
 <script>
-const TK="token-lab-cambia-esto";
+const TK="";
+async function apiFetch(url, opts={}){
+  const res = await fetch(url, {credentials:'same-origin', ...opts});
+  if(res.status===401){ window.location.href='/'; throw new Error('Unauthorized'); }
+  return res;
+}
 function tab(s,b){document.querySelectorAll('.sec').forEach(e=>e.classList.remove('active'));document.querySelectorAll('.nav button').forEach(e=>e.style.background='#21262d');document.getElementById(s).classList.add('active');document.getElementById(b).style.background='#da3633';if(s==='s3')loadRules();if(s==='s2')loadRTR();}
 async function load(){
-  const h=await(await fetch('/health')).json();
+  const h=await(await apiFetch('/health')).json();
   document.getElementById('ne').innerText=h.events_count;
   const ks=Object.keys(h.hosts||{});
   document.getElementById('nh').innerText=ks.length;
@@ -82,7 +87,7 @@ async function load(){
     const rCol=rs>=70?'#ff4d4d':(rs>=30?'#d29922':'#3fb950');
     return `<tr><td><b>${k}</b></td><td>${i.ip}</td><td><b style="color:${rCol};font-size:15px">${rs} / 100</b></td><td>${iso?'<span class="b-ylw">AISLADO</span>':'<span class="b-grn">PROTEGIDO</span>'}</td><td><button class="act" style="background:${iso?'#238636':'#d29922;color:#000'}" onclick="cmd('${k}','${iso?'unisolate':'isolate'}','')"></button><button class="act" style="background:${i.tamper?'#8957e5':'#30363d'}" onclick="cmd('${k}','${i.tamper?'disable_tamper':'enable_tamper'}','')">${i.tamper?'Tamper ON':'Tamper OFF'}</button></td></tr>`;
   }).join('');
-  const al=await(await fetch('/alerts')).json();
+  const al=await(await apiFetch('/alerts')).json();
   document.getElementById('na').innerText=al.length;
   document.getElementById('ta').innerHTML=al.map(a=>{
     let b='';
@@ -93,13 +98,13 @@ async function load(){
     return `<tr><td>${a.timestamp.split('T')[1].split('.')[0]}</td><td><b>${a.host_id}</b></td><td><span class="b-mitre">${a.mitre||'N/A'}</span></td><td><span class="b-red">${a.alert_msg}</span></td><td>${tree}</td><td>${b}</td></tr>`;
   }).join('');
 }
-async function cmd(h,a,t){await fetch('/commands',{method:'POST',headers:{'Authorization':`Bearer ${TK}`,'Content-Type':'application/json'},body:JSON.stringify({host_id:h,action:a,target:String(t)})});alert('Orden enviada: '+a);}
-async function bHash(s,n){await fetch('/rules',{method:'POST',headers:{'Authorization':`Bearer ${TK}`,'Content-Type':'application/json'},body:JSON.stringify({rule_type:'sha256',pattern:s,description:'Hash bloqueado: '+n,mitre:'T1204.002',severity:90,auto_kill:true})});alert('Hash añadido a Auto-Kill');}
-async function runRTR(){const h=document.getElementById('rh').value,c=document.getElementById('rc').value;if(!h||!c)return;document.getElementById('rc').value='';await fetch('/commands',{method:'POST',headers:{'Authorization':`Bearer ${TK}`,'Content-Type':'application/json'},body:JSON.stringify({host_id:h,action:'rtr',target:c})});setTimeout(loadRTR,1200);}
-async function loadRTR(){const h=document.getElementById('rh').value;if(!h)return;const l=await(await fetch('/rtr/'+h)).json();document.getElementById('rt').innerHTML=l.map(x=>`<b style="color:#58a6ff">[${x.timestamp.split('T')[1].split('.')[0]}] root@${h}# ${x.command}</b>\n${x.output}\n---`).join('\n');}
-async function loadRules(){const r=await(await fetch('/rules')).json();document.getElementById('tr').innerHTML=r.map(x=>`<tr><td>${x.rule_type}</td><td><code>${x.pattern}</code></td><td>${x.mitre}</td><td>${x.description}</td><td>${x.auto_kill?'AUTO-KILL':'ALERTA'}</td><td><button class="act" onclick="delRule(${x.id})">X</button></td></tr>`).join('');}
-async function addRule(){await fetch('/rules',{method:'POST',headers:{'Authorization':`Bearer ${TK}`,'Content-Type':'application/json'},body:JSON.stringify({rule_type:document.getElementById('rt_type').value,pattern:document.getElementById('rt_pat').value,description:document.getElementById('rt_desc').value,mitre:document.getElementById('rt_mitre').value,severity:75,auto_kill:document.getElementById('rt_kill').checked})});loadRules();}
-async function delRule(id){await fetch('/rules/'+id,{method:'DELETE',headers:{'Authorization':`Bearer ${TK}`}});loadRules();}
+async function cmd(h,a,t){await apiFetch('/commands',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({host_id:h,action:a,target:String(t)})});alert('Orden enviada: '+a);}
+async function bHash(s,n){await apiFetch('/rules',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rule_type:'sha256',pattern:s,description:'Hash bloqueado: '+n,mitre:'T1204.002',severity:90,auto_kill:true})});alert('Hash añadido a Auto-Kill');}
+async function runRTR(){const h=document.getElementById('rh').value,c=document.getElementById('rc').value;if(!h||!c)return;document.getElementById('rc').value='';await apiFetch('/commands',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({host_id:h,action:'rtr',target:c})});setTimeout(loadRTR,1200);}
+async function loadRTR(){const h=document.getElementById('rh').value;if(!h)return;const l=await(await apiFetch('/rtr/'+h)).json();document.getElementById('rt').innerHTML=l.map(x=>`<b style="color:#58a6ff">[${x.timestamp.split('T')[1].split('.')[0]}] root@${h}# ${x.command}</b>\n${x.output}\n---`).join('\n');}
+async function loadRules(){const r=await(await apiFetch('/rules')).json();document.getElementById('tr').innerHTML=r.map(x=>`<tr><td>${x.rule_type}</td><td><code>${x.pattern}</code></td><td>${x.mitre}</td><td>${x.description}</td><td>${x.auto_kill?'AUTO-KILL':'ALERTA'}</td><td><button class="act" onclick="delRule(${x.id})">X</button></td></tr>`).join('');}
+async function addRule(){await apiFetch('/rules',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rule_type:document.getElementById('rt_type').value,pattern:document.getElementById('rt_pat').value,description:document.getElementById('rt_desc').value,mitre:document.getElementById('rt_mitre').value,severity:75,auto_kill:document.getElementById('rt_kill').checked})});loadRules();}
+async function delRule(id){await apiFetch('/rules/'+id,{method:'DELETE'});loadRules();}
 setInterval(()=>{load();if(document.getElementById('s2').classList.contains('active'))loadRTR();},2000);load();
 </script>
 </body>
