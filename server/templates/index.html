@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
-<meta charset="UTF-8"><title>Centinela EDR v6.0 - Enterprise SOC</title>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Centinela EDR v6.0 - Enterprise SOC</title>
 <style>
 body{font-family:sans-serif;background:#0d1117;color:#c9d1d9;margin:0;padding:20px}
 h1{color:#ff4d4d;border-bottom:1px solid #30363d;padding-bottom:10px}
@@ -29,8 +29,8 @@ input,select{background:#0d1117;color:#c9d1d9;border:1px solid #30363d;padding:7
 <h1>CENTINELA EDR v6.0 | Kernel eBPF, MITRE ATT&CK y Threat Intel</h1>
 <div class="nav">
   <button id="b1" class="active" onclick="tab('s1','b1')">Alertas, Riesgo y Árbol</button>
-  <button id="b2" class="active" style="background:#21262d" onclick="tab('s2','b2')">Terminal Remota (RTR)</button>
-  <button id="b3" class="active" style="background:#21262d" onclick="tab('s3','b3')">Reglas MITRE / IOA</button>
+  <button id="b2" style="background:#21262d" onclick="tab('s2','b2')">Terminal Remota (RTR)</button>
+  <button id="b3" style="background:#21262d" onclick="tab('s3','b3')">Reglas MITRE / IOA</button>
 </div>
 <div id="s1" class="sec active">
   <div class="stats">
@@ -85,7 +85,7 @@ async function load(){
   document.getElementById('th').innerHTML=ks.map(k=>{
     const i=h.hosts[k],iso=i.isolated,rs=i.risk_score||0;
     const rCol=rs>=70?'#ff4d4d':(rs>=30?'#d29922':'#3fb950');
-    return `<tr><td><b>${k}</b></td><td>${i.ip}</td><td><b style="color:${rCol};font-size:15px">${rs} / 100</b></td><td>${iso?'<span class="b-ylw">AISLADO</span>':'<span class="b-grn">PROTEGIDO</span>'}</td><td><button class="act" style="background:${iso?'#238636':'#d29922;color:#000'}" onclick="cmd('${k}','${iso?'unisolate':'isolate'}','')"></button><button class="act" style="background:${i.tamper?'#8957e5':'#30363d'}" onclick="cmd('${k}','${i.tamper?'disable_tamper':'enable_tamper'}','')">${i.tamper?'Tamper ON':'Tamper OFF'}</button></td></tr>`;
+    return `<tr><td><b>${k}</b></td><td>${i.ip}</td><td><b style="color:${rCol};font-size:15px">${rs} / 100</b></td><td>${iso?'<span class="b-ylw">AISLADO</span>':'<span class="b-grn">PROTEGIDO</span>'}</td><td><button class="act" style="background:${iso?'#238636':'#d29922;color:#000'}" onclick="cmd('${esc(k)}','${iso?'unisolate':'isolate'}','')">${iso?'Desaislar':'Aislar'}</button><button class="act" style="background:${i.tamper?'#8957e5':'#30363d'}" onclick="cmd('${k}','${i.tamper?'disable_tamper':'enable_tamper'}','')">${i.tamper?'Tamper ON':'Tamper OFF'}</button></td></tr>`;
   }).join('');
   const al=await(await apiFetch('/alerts')).json();
   document.getElementById('na').innerText=al.length;
@@ -105,7 +105,10 @@ async function loadRTR(){const h=document.getElementById('rh').value;if(!h)retur
 async function loadRules(){const r=await(await apiFetch('/rules')).json();document.getElementById('tr').innerHTML=r.map(x=>`<tr><td>${x.rule_type}</td><td><code>${x.pattern}</code></td><td>${x.mitre}</td><td>${x.description}</td><td>${x.auto_kill?'AUTO-KILL':'ALERTA'}</td><td><button class="act" onclick="delRule(${x.id})">X</button></td></tr>`).join('');}
 async function addRule(){await apiFetch('/rules',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rule_type:document.getElementById('rt_type').value,pattern:document.getElementById('rt_pat').value,description:document.getElementById('rt_desc').value,mitre:document.getElementById('rt_mitre').value,severity:75,auto_kill:document.getElementById('rt_kill').checked})});loadRules();}
 async function delRule(id){await apiFetch('/rules/'+id,{method:'DELETE'});loadRules();}
-setInterval(()=>{load();if(document.getElementById('s2').classList.contains('active'))loadRTR();},2000);load();
+function esc(s){return String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));}
+let polling=false;
+async function poll(){if(polling)return;polling=true;try{await load();if(document.getElementById('s2').classList.contains('active'))await loadRTR();}catch(e){if(e.message!=='Unauthorized')console.error(e);}finally{polling=false;}}
+setInterval(poll,3000);poll();
 </script>
 </body>
 </html>
