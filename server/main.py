@@ -324,14 +324,37 @@ LOGIN_HTML = """<!doctype html>
   </style>
 </head>
 <body>
-  <form method="post" action="/auth/login">
+  <form id="login-form" method="post" action="/auth/login" autocomplete="off">
     <h1>Centinela EDR</h1>
+    <div id="err" style="display:none;margin-bottom:12px;padding:8px 10px;border-radius:8px;background:#450a0a;color:#fecaca;font-size:.88rem"></div>
     <label for="u">Usuario</label>
-    <input id="u" name="username" autocomplete="username" required>
+    <input id="u" name="username" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" required>
     <label for="p">Contraseña</label>
-    <input id="p" name="password" type="password" autocomplete="current-password" required>
+    <input id="p" name="password" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" required>
     <button type="submit">Entrar</button>
   </form>
+  <script>
+    document.getElementById("login-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const err = document.getElementById("err");
+      err.style.display = "none";
+      const u = document.getElementById("u").value.trim();
+      const p = document.getElementById("p").value;
+      const res = await fetch("/auth/login", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        credentials: "same-origin",
+        body: JSON.stringify({username: u, password: p})
+      });
+      if (res.ok) {
+        window.location.replace("/");
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      err.textContent = data.detail || "Credenciales no válidas";
+      err.style.display = "block";
+    });
+  </script>
 </body>
 </html>"""
 
