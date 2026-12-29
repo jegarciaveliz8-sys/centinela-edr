@@ -20,3 +20,5 @@ sensor_core/bpf/vmlinux.h
 sensor_core/bpf/*.bpf.o
 sensor_core/src/*.skel.h
 sensor_core/centinela-sensor
+*.db-shm
+*.db-wal
