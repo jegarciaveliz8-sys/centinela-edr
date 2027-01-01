@@ -22,11 +22,11 @@ def get_process_lineage(
             """
             SELECT process_guid, parent_guid, comm, path, pid, ppid, uid, kind, sha256, ts
             FROM telemetry_graph
-            WHERE tenant_id = ? AND host_id = ? AND process_guid = ?
+            WHERE host_id = ? AND process_guid = ?
             ORDER BY ts DESC, id DESC
             LIMIT 1
             """,
-            (tenant_id, host_id, current),
+            (host_id, current),
         ).fetchone()
 
         if row is None:
