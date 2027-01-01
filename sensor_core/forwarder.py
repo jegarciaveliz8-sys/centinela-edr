@@ -111,7 +111,11 @@ def _post_once(batch_id: str, payload_bytes: bytes) -> tuple[bool, int, str | No
     except urllib.error.HTTPError as exc:
         retry_after = exc.headers.get("Retry-After") if exc.headers else None
         return False, exc.code, retry_after
-    except Exception:
+    except urllib.error.URLError as exc:
+        print(f"[forwarder] batch={batch_id} net_error={exc.reason}", file=sys.stderr)
+        return False, 0, None
+    except Exception as exc:
+        print(f"[forwarder] batch={batch_id} err={type(exc).__name__}:{exc}", file=sys.stderr)
         return False, 0, None
 
 
@@ -137,7 +141,8 @@ def _drain_one_file(path: Path) -> tuple[Path, bool]:
         raw = json.loads(path.read_text(encoding="utf-8"))
         ok = send_batch(raw, batch_id=path.name)
         return path, ok
-    except Exception:
+    except Exception as exc:
+        print(f"[forwarder] file={path.name} drain_err={type(exc).__name__}:{exc}", file=sys.stderr)
         return path, False
 
 
