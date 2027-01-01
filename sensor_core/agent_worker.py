@@ -6,6 +6,7 @@ import shlex
 import socket
 import ssl
 import subprocess
+import sys
 import time
 import urllib.request
 from pathlib import Path
@@ -87,8 +88,55 @@ def sync_folder_policies() -> dict[str, str]:
     _APPLIED_FOLDERS = apply_folder_rules(resp.get("folders", []), _APPLIED_FOLDERS)
     return _APPLIED_FOLDERS
 
+
+TAMPER_TARGETS = [
+    Path("sensor_core/agent_worker.py"),
+    Path("sensor_core/forwarder.py"),
+    Path("deploy/quarantine.sh"),
+]
+_BASELINE_HASHES: dict[str, str] = {}
+_LAST_TAMPER_ALERT: float = 0.0
+
+def _file_sha256(path: Path) -> str | None:
+    try:
+        h = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+def check_tamper_drift() -> list[str]:
+    global _BASELINE_HASHES, _LAST_TAMPER_ALERT
+    drifts: list[str] = []
+    if not _BASELINE_HASHES:
+        for target in TAMPER_TARGETS:
+            digest = _file_sha256(target)
+            if digest:
+                _BASELINE_HASHES[str(target)] = digest
+        return drifts
+
+    for target_str, expected in _BASELINE_HASHES.items():
+        current = _file_sha256(Path(target_str))
+        if current is None:
+            drifts.append(f"missing:{target_str}")
+        elif current != expected:
+            drifts.append(f"modified:{target_str}")
+
+    if not SPOOL_DIR.exists():
+        drifts.append(f"missing_spool:{SPOOL_DIR}")
+
+    if drifts:
+        now = time.monotonic()
+        if (now - _LAST_TAMPER_ALERT) >= 60.0:
+            print(f"[tamper] host={HOST_ID} drift={','.join(drifts)}", file=sys.stderr)
+            _LAST_TAMPER_ALERT = now
+    return drifts
+
 def loop_once() -> None:
     global _LAST_SYNC
+    check_tamper_drift()
     spool_count = len(list(SPOOL_DIR.glob("batch_*.json"))) if SPOOL_DIR.exists() else 0
     _req(f"/api/rtr/health/{HOST_ID}", {
         "kernel": platform.release(),
@@ -109,6 +157,6 @@ if __name__ == "__main__":
     while True:
         try:
             loop_once()
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[agent_worker] loop_err={type(exc).__name__}:{exc}", file=sys.stderr)
         time.sleep(5)
