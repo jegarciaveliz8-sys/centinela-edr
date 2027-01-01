@@ -1,11 +1,14 @@
 import hashlib
 import json
 import os
+import random
 import socket
 import ssl
 import sys
 import time
+import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 HOST_ID = socket.gethostname()
@@ -13,7 +16,15 @@ INGEST_URL = os.getenv("CENTINELA_INGEST_URL", "https://centinela-server:8443/ap
 SPOOL_DIR = Path(os.getenv("CENTINELA_SPOOL_DIR", "/var/lib/centinela/spool"))
 SPOOL_DIR.mkdir(parents=True, exist_ok=True)
 
+DRAIN_CONCURRENCY = max(1, int(os.getenv("CENTINELA_DRAIN_CONCURRENCY", "3")))
+DRAIN_BATCH_LIMIT = max(1, int(os.getenv("CENTINELA_DRAIN_BATCH_LIMIT", "50")))
+MAX_RETRIES = max(0, int(os.getenv("CENTINELA_MAX_RETRIES", "5")))
+BASE_DELAY = float(os.getenv("CENTINELA_BACKOFF_BASE", "0.5"))
+MAX_DELAY = float(os.getenv("CENTINELA_BACKOFF_MAX", "30.0"))
+REQUEST_TIMEOUT = float(os.getenv("CENTINELA_REQUEST_TIMEOUT", "15.0"))
+
 HASH_CACHE: dict[tuple[int, int], str] = {}
+
 
 def build_ssl_context() -> ssl.SSLContext:
     disable_mtls = os.getenv("CENTINELA_DISABLE_MTLS", "0") == "1"
@@ -28,7 +39,9 @@ def build_ssl_context() -> ssl.SSLContext:
         return ctx
     return ssl.create_default_context()
 
+
 ctx = build_ssl_context()
+
 
 def sha256_cached(path: str) -> str:
     if not path or not path.startswith("/"):
@@ -52,31 +65,99 @@ def sha256_cached(path: str) -> str:
     except OSError:
         return ""
 
-def send_batch(batch: list[dict]) -> bool:
-    payload = json.dumps({"host_id": HOST_ID, "events": batch}).encode("utf-8")
-    headers = {"Content-Type": "application/json"}
+
+def _normalize_batch(raw: object, fallback_id: str) -> tuple[str, dict]:
+    if isinstance(raw, dict) and "events" in raw:
+        host_id = str(raw.get("host_id") or HOST_ID)
+        events = raw.get("events") or []
+        batch_id = str(raw.get("batch_id") or fallback_id)
+    elif isinstance(raw, list):
+        host_id = HOST_ID
+        events = raw
+        batch_id = fallback_id
+    else:
+        raise ValueError("Unsupported batch payload format")
+
+    if not batch_id:
+        canonical = json.dumps({"host_id": host_id, "events": events}, sort_keys=True, default=str).encode("utf-8")
+        batch_id = hashlib.sha256(canonical).hexdigest()
+
+    return batch_id, {"batch_id": batch_id, "host_id": host_id, "events": events}
+
+
+def _compute_backoff(attempt: int, retry_after: str | None) -> float:
+    if retry_after:
+        try:
+            return min(MAX_DELAY, max(0.05, float(retry_after))) + random.uniform(0.05, 0.35)
+        except ValueError:
+            pass
+    exp = min(MAX_DELAY, BASE_DELAY * (2**attempt))
+    return random.uniform(0.0, exp)
+
+
+def _post_once(batch_id: str, payload_bytes: bytes) -> tuple[bool, int, str | None]:
+    headers = {
+        "Content-Type": "application/json",
+        "X-Idempotency-Key": batch_id,
+    }
     api_token = os.getenv("CENTINELA_TOKEN", "")
     if api_token:
         headers["Authorization"] = f"Bearer {api_token}"
-    req = urllib.request.Request(
-        INGEST_URL,
-        data=payload,
-        headers=headers,
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, context=ctx, timeout=5):
-            return True
-    except Exception:
-        return False
 
-def flush_spool() -> None:
-    for f in sorted(SPOOL_DIR.glob("batch_*.json"))[:10]:
-        batch = json.loads(f.read_text(encoding="utf-8"))
-        if send_batch(batch):
-            f.unlink(missing_ok=True)
-        else:
-            break
+    req = urllib.request.Request(INGEST_URL, data=payload_bytes, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=REQUEST_TIMEOUT) as resp:
+            return True, resp.status, resp.headers.get("Retry-After")
+    except urllib.error.HTTPError as exc:
+        retry_after = exc.headers.get("Retry-After") if exc.headers else None
+        return False, exc.code, retry_after
+    except Exception:
+        return False, 0, None
+
+
+def send_batch(batch: list[dict] | dict, batch_id: str | None = None) -> bool:
+    fallback_id = batch_id or ""
+    idem_id, payload_obj = _normalize_batch(batch, fallback_id)
+    payload_bytes = json.dumps(payload_obj, separators=(",", ":"), default=str).encode("utf-8")
+
+    for attempt in range(MAX_RETRIES + 1):
+        ok, status, retry_after = _post_once(idem_id, payload_bytes)
+        if ok or (200 <= status < 300):
+            return True
+        if 400 <= status < 500 and status != 429:
+            return False
+        if attempt == MAX_RETRIES:
+            return False
+        time.sleep(_compute_backoff(attempt, retry_after))
+    return False
+
+
+def _drain_one_file(path: Path) -> tuple[Path, bool]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        ok = send_batch(raw, batch_id=path.name)
+        return path, ok
+    except Exception:
+        return path, False
+
+
+def flush_spool(limit: int = DRAIN_BATCH_LIMIT, concurrency: int = DRAIN_CONCURRENCY) -> dict[str, int]:
+    files = sorted(SPOOL_DIR.glob("batch_*.json"))[:limit]
+    stats = {"attempted": len(files), "sent": 0, "failed": 0}
+    if not files:
+        return stats
+
+    with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
+        futures = [pool.submit(_drain_one_file, p) for p in files]
+        for fut in as_completed(futures):
+            path, ok = fut.result()
+            if ok:
+                path.unlink(missing_ok=True)
+                stats["sent"] += 1
+            else:
+                stats["failed"] += 1
+    return stats
+
 
 if __name__ == "__main__":
     batch: list[dict] = []
@@ -94,8 +175,12 @@ if __name__ == "__main__":
 
         if len(batch) >= 200 or (time.monotonic() - last_flush) >= 0.5:
             flush_spool()
-            if not send_batch(batch):
+            batch_id = f"live_{int(time.time() * 1_000_000)}_{HOST_ID}"
+            if not send_batch(batch, batch_id=batch_id):
                 out = SPOOL_DIR / f"batch_{int(time.time() * 1_000_000)}.json"
-                out.write_text(json.dumps(batch), encoding="utf-8")
+                out.write_text(
+                    json.dumps({"batch_id": batch_id, "host_id": HOST_ID, "events": batch}),
+                    encoding="utf-8",
+                )
             batch.clear()
             last_flush = time.monotonic()
