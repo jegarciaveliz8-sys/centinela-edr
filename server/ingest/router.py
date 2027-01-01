@@ -160,6 +160,40 @@ class IngestBatch(BaseModel):
     events: list[dict]
 
 @router.post("/ingest")
+
+PURGE_INTERVAL_SEC = float(os.getenv("CENTINELA_PURGE_INTERVAL_SEC", "3600"))
+PURGE_BATCH_LIMIT = int(os.getenv("CENTINELA_PURGE_BATCH_LIMIT", "5000"))
+_LAST_PURGE_MONO = 0.0
+
+
+def purge_expired_telemetry(db_path: str = DB, now_ts: float | None = None, force: bool = False) -> int:
+    global _LAST_PURGE_MONO
+    mono = time.monotonic()
+    if not force and (mono - _LAST_PURGE_MONO) < PURGE_INTERVAL_SEC:
+        return 0
+    _LAST_PURGE_MONO = mono
+
+    cutoff = (now_ts if now_ts is not None else time.time()) - RETENTION_SEC
+    with sqlite3.connect(db_path, timeout=15.0) as c:
+        c.execute("PRAGMA busy_timeout=5000;")
+        cur = c.execute(
+            """
+            DELETE FROM telemetry_graph
+            WHERE rowid IN (
+                SELECT rowid FROM telemetry_graph
+                WHERE ts < ?
+                LIMIT ?
+            )
+            """,
+            (cutoff, PURGE_BATCH_LIMIT),
+        )
+        c.execute(
+            "DELETE FROM processed_batches WHERE received_at < ?",
+            (cutoff,),
+        )
+        return cur.rowcount if cur.rowcount is not None else 0
+
+
 def ingest_events(
     batch: IngestBatch,
     bg: BackgroundTasks,
@@ -222,7 +256,7 @@ def ingest_events(
             (ts, host_id, cgroup_id, process_guid, parent_guid, pid, ppid, uid, kind, comm, path, dst_ip, dst_port, sha256)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """, rows)
-        c.execute("DELETE FROM telemetry_graph WHERE ts < ?", (now - RETENTION_SEC,))
+        bg.add_task(purge_expired_telemetry, DB, now, False)
 
     bg.add_task(_async_enrich_and_respond, tenant_id, batch.host_id, batch.events, triggered)
     return {
