@@ -1,7 +1,9 @@
+import hashlib
+import json
 import os
 import sqlite3
 import time
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends, Header
 from pydantic import BaseModel
 from server.correlator.anomaly import shadow_rarity_score
 from server.correlator.engine import IOACorrelator
@@ -54,6 +56,14 @@ def init_store() -> None:
                 severity TEXT NOT NULL,
                 detail TEXT NOT NULL,
                 process_guid TEXT
+            )
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS processed_batches (
+                batch_id TEXT PRIMARY KEY,
+                host_id TEXT NOT NULL,
+                event_count INTEGER NOT NULL,
+                received_at REAL NOT NULL
             )
         """)
 
@@ -145,6 +155,7 @@ def _async_enrich_and_respond(
     write_clickhouse_batch(tenant_id, host_id, events)
 
 class IngestBatch(BaseModel):
+    batch_id: str | None = None
     host_id: str
     events: list[dict]
 
@@ -153,8 +164,22 @@ def ingest_events(
     batch: IngestBatch,
     bg: BackgroundTasks,
     tenant_id: str = Depends(resolve_tenant),
+    x_idempotency_key: str | None = Header(default=None),
 ) -> dict:
     now = time.time()
+    idem_key = (
+        batch.batch_id
+        or x_idempotency_key
+        or hashlib.sha256(
+            json.dumps(
+                {"host_id": batch.host_id, "events": batch.events},
+                sort_keys=True,
+                separators=(",", ":"),
+                default=str,
+            ).encode("utf-8")
+        ).hexdigest()
+    )
+
     triggered: list[dict] = []
     rows = []
 
@@ -175,6 +200,23 @@ def ingest_events(
 
     with sqlite3.connect(DB) as c:
         c.execute("PRAGMA busy_timeout=5000;")
+        cur = c.execute(
+            """
+            INSERT OR IGNORE INTO processed_batches (batch_id, host_id, event_count, received_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (idem_key, batch.host_id, len(batch.events), now),
+        )
+        if cur.rowcount == 0:
+            c.commit()
+            return {
+                "tenant_id": tenant_id,
+                "host_id": batch.host_id,
+                "batch_id": idem_key,
+                "accepted": 0,
+                "duplicate": True,
+                "alerts_triggered": 0,
+            }
         c.executemany("""
             INSERT INTO telemetry_graph
             (ts, host_id, cgroup_id, process_guid, parent_guid, pid, ppid, uid, kind, comm, path, dst_ip, dst_port, sha256)
@@ -186,7 +228,9 @@ def ingest_events(
     return {
         "tenant_id": tenant_id,
         "host_id": batch.host_id,
+        "batch_id": idem_key,
         "accepted": len(batch.events),
+        "duplicate": False,
         "alerts_triggered": len(triggered),
     }
 
