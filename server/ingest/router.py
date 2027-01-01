@@ -6,6 +6,11 @@ import time
 from fastapi import APIRouter, BackgroundTasks, Depends, Header
 from pydantic import BaseModel
 from server.correlator.anomaly import shadow_rarity_score
+from server.correlator.suppression import (
+    should_suppress_alert,
+    purge_expired_suppressions,
+)
+from server.correlator.lineage import get_process_lineage
 from server.correlator.engine import IOACorrelator
 from server.correlator.exclusions import is_excluded
 from server.correlator.incidents import attach_alert_to_incident
@@ -140,13 +145,36 @@ def _async_enrich_and_respond(
     if filtered:
         with sqlite3.connect(DB) as c:
             c.execute("PRAGMA busy_timeout=5000;")
-            c.executemany("""
-                INSERT INTO ioa_alerts (ts, host_id, technique, rule, severity, detail, process_guid)
-                VALUES (?,?,?,?,?,?,?)
-            """, [
-                (now, a["host_id"], a["technique"], a["rule"], a["severity"], a["detail"], a.get("process_guid", ""))
-                for a in filtered
-            ])
+            rows_to_insert = []
+            alerts_to_insert = []
+            for a in filtered:
+                guid = a.get("process_guid", "")
+                if should_suppress_alert(
+                    c,
+                    tenant_id,
+                    a["host_id"],
+                    a["rule"],
+                    guid,
+                    cooldown_sec=300.0,
+                    now=now,
+                ):
+                    continue
+                alerts_to_insert.append(a)
+                rows_to_insert.append((
+                    now,
+                    a["host_id"],
+                    a["technique"],
+                    a["rule"],
+                    a["severity"],
+                    a["detail"],
+                    guid,
+                ))
+            if rows_to_insert:
+                c.executemany("""
+                    INSERT INTO ioa_alerts (ts, host_id, technique, rule, severity, detail, process_guid)
+                    VALUES (?,?,?,?,?,?,?)
+                """, rows_to_insert)
+            filtered = alerts_to_insert
         for alert in filtered:
             attach_alert_to_incident(tenant_id, host_id, alert["technique"], alert["severity"])
             run_playbook(alert)
